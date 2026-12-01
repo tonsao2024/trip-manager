@@ -4,8 +4,8 @@
 ไม่ใช้ Cloudflare, Firebase Cloud Functions, Blaze หรือ Artifact Registry
 เว็บไม่มี GitHub token, service-account private key หรือตัวส่ง HTTP endpoint
 
-> **ส่งเป็นรอบ ไม่ใช่ทันที:** ค่าเริ่มต้นทุก **30 นาที** ที่นาที 7 และ 37 ของทุกชั่วโมง
-> GitHub อาจเริ่มช้า/ข้ามรอบ โดยเฉพาะช่วงโหลดสูง จึงไม่รับประกันว่าจะถึงภายใน 30 นาที
+> **ส่งเป็นรอบ ไม่ใช่ทันที:** ค่าเริ่มต้นวันละ **2 ครั้ง** ที่ 00:07 และ 12:07 UTC
+> (07:07 และ 19:07 เวลาไทย) คิวอาจรอเกือบ 12 ชั่วโมง และ GitHub อาจเริ่มช้าหรือข้ามรอบ
 > กระดิ่งในแอปยังอัปเดตผ่าน Firestore ตามเดิมโดยไม่ต้องรอรอบส่ง Push
 
 ## ใช้ฟรีอย่างไร
@@ -14,11 +14,11 @@
 - ใช้ standard GitHub-hosted `ubuntu-latest` runner ไม่ใช้ larger/paid runner
 - public repositories ใช้ standard Actions runners ได้โดยไม่คิดนาทีแบบ private repositories
   ส่วน private repositories มีนาทีรวมตามแผนบัญชีและต้องแชร์กับ workflow อื่น
-- ทุก 30 นาทีคิดเป็นประมาณ **1,440–1,488 job runs/เดือน** และอาจใช้นาทีมากกว่านั้น
+- วันละ 2 ครั้งคิดเป็นประมาณ **56–62 job runs/เดือน** และอาจใช้นาทีมากกว่านั้น
   (แต่ละ job มีการปัดเวลาตาม billing และอาจรันนานเกิน 1 นาที)
   จึง **ไม่รับประกันว่า private repo จะอยู่ในโควตาฟรี** อย่าอัปเกรดแผน/เปิดการใช้จ่ายเพิ่ม
 - ตรวจ GitHub Settings → Billing/Usage ของบัญชีเจ้าของ repo และตั้งงบ/การใช้งานแบบจ่ายเงินเป็นศูนย์
-  หรือไม่อนุญาต overage ตามตัวเลือกที่บัญชีมี หากใกล้หมดให้ปิดตัวส่งหรือลดรอบเป็นรายชั่วโมง
+  หรือไม่อนุญาต overage ตามตัวเลือกที่บัญชีมี หากใกล้หมดให้ปิดตัวส่งหรือลดเหลือวันละครั้ง
 - มี opt-in `PUSH_ACTIONS_ENABLED=true` ก่อนเริ่มรัน และ timeout 5 นาทีต่อ job
   เป็นเพียง safety cap ไม่ใช่การรับประกันโควตาของ GitHub/Firestore
 
@@ -142,7 +142,7 @@ OS permissions, โหมดประหยัดแบตเตอรี่, Fo
 | --- | --- |
 | Job skipped | ตั้ง repository variable `PUSH_ACTIONS_ENABLED=true` และตรวจว่า workflow เปิดใช้งาน |
 | Schedule ไม่รัน | workflow ต้องอยู่ default branch; Actions ต้องเปิด; public repo ที่ไม่มีกิจกรรมเป็นเวลานานอาจถูกปิด schedule อัตโนมัติ ให้เปิดใหม่ใน Actions |
-| Push ช้า | รอรอบ 30 นาที + queue delay ของ GitHub หรือกด Run workflow; ไม่ใช่ sender แบบ realtime |
+| Push ช้า | รอรอบถัดไป (อาจเกือบ 12 ชั่วโมง) + queue delay ของ GitHub หรือกด Run workflow; ไม่ใช่ sender แบบ realtime |
 | configuration-or-service-error | ตรวจ JSON secret, project ID และ URL โดยไม่พิมพ์ key ลง logs |
 | Permission denied / FCM failed | ตรวจ Datastore User, Firebase Cloud Messaging API Admin และเปิด FCM HTTP v1 API |
 | Query/index error | Publish `firestore.indexes.json` แล้วรอ collection-group index พร้อม |
@@ -155,8 +155,9 @@ OS permissions, โหมดประหยัดแบตเตอรี่, Fo
 
 ## ปรับรอบ / ปิดใช้งาน
 
-แก้ cron ใน `.github/workflows/send-push.yml` เช่น `'7 * * * *'` สำหรับรายชั่วโมง
-ค่าเริ่มต้น `'7,37 * * * *'` คือทุกครึ่งชั่วโมง หลีกเลี่ยงนาที 0 ที่มักมีโหลดสูง
+แก้ cron ใน `.github/workflows/send-push.yml` ตามเวลาที่ต้องการ โดยค่าเริ่มต้น `'7 0,12 * * *'`
+คือวันละ 2 ครั้งที่ 00:07 และ 12:07 UTC (07:07 และ 19:07 เวลาไทย) ตั้ง `'7 0 * * *'`
+หากต้องการวันละครั้ง หรือ `'7 * * * *'` หากยอมรับรอบรายชั่วโมงเพื่อให้ Push ถึงไวขึ้น; หลีกเลี่ยงนาที 0 ที่มักมีโหลดสูง
 ถ้าเปลี่ยนรอบต้องแก้คำอธิบายใน UI/คู่มือให้ตรงด้วย
 ตั้ง `PUSH_ACTIONS_ENABLED=false` หรือ disable workflow เพื่อหยุด sender โดยไม่กระทบกระดิ่ง
 รายการเกิน 24 ชั่วโมงจะหมดอายุเมื่อเปิด sender อีกครั้ง ไม่ replay ประวัติทั้งหมด

@@ -2,8 +2,8 @@ name: Send FCM Push (Spark)
 
 on:
   schedule:
-    # Twice an hour, off the busy hour boundary. GitHub may delay/skip schedules.
-    - cron: '7,37 * * * *'
+    # Twice a day, off the busy hour boundary. GitHub may delay/skip schedules.
+    - cron: '7 0,12 * * *'
   workflow_dispatch:
 
 permissions:

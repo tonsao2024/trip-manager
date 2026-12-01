@@ -485,8 +485,8 @@ export async function runSystemDiagnostics({ tripId = null, lang = 'th', timeout
 
   if (d.pushActions) {
     add('push-sender', 'GitHub Actions Push sender', DIAG.warn,
-      pick(lang, 'เว็บตรวจ Secrets/สถานะ Actions ไม่ได้ — ผู้ดูแลต้องเปิด workflow Send FCM Push (Spark); ปกติทุก 30 นาทีและอาจล่าช้า',
-        'The browser cannot inspect Actions secrets/status. Enable Send FCM Push (Spark); normally every 30 minutes, possibly delayed'),
+      pick(lang, 'เว็บตรวจ Secrets/สถานะ Actions ไม่ได้ — ผู้ดูแลต้องเปิด workflow Send FCM Push (Spark); ปกติวันละ 2 ครั้งและอาจล่าช้า',
+        'The browser cannot inspect Actions secrets/status. Enable Send FCM Push (Spark); normally twice daily, possibly delayed'),
       'Set FIREBASE_PUSH_SERVICE_ACCOUNT and PUSH_ACTIONS_ENABLED=true in GitHub Actions — docs/PUSH-ACTIONS.md');
   }
 
