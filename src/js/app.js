@@ -8073,6 +8073,7 @@ async function renderExpenses(params) {
         <div class="expense-actions">
           ${commentButton(e.id)}
           ${perms.canEditExpense ? `
+          <button class="icon-btn" data-act="duplicate" data-id="${e.id}" title="${th('ทำซ้ำรายการค่าใช้จ่าย','Duplicate expense')}" aria-label="${escapeHtml(`${th('ทำซ้ำรายการ','Duplicate')}: ${e.title || ''}`)}">${icon('copy', 'w-3.5 h-3.5')}</button>
           <button class="icon-btn" data-act="edit" data-id="${e.id}" title="${t('edit')}" aria-label="${t('edit')}">${icon('pencil', 'w-3.5 h-3.5')}</button>
           <button class="icon-btn icon-btn-danger" data-act="delete" data-id="${e.id}" title="${t('delete')}" aria-label="${t('delete')}">${icon('trash-2', 'w-3.5 h-3.5')}</button>` : ''}
         </div>
@@ -8209,7 +8210,8 @@ async function renderExpenses(params) {
       ev.stopPropagation();
       const id = btn.dataset.id;
       if (btn.dataset.act === 'edit') openExpenseFromList(id);
-      else await removeExpense(id);
+      else if (btn.dataset.act === 'duplicate') duplicateExpenseFromList(id);
+      else if (btn.dataset.act === 'delete') await removeExpense(id);
     }));
     listEl.querySelectorAll('[data-expense]').forEach(card => card.addEventListener('click', (ev) => {
       if (ev.target.closest('[data-act]') || ev.target.closest('[data-comment]')) return;
@@ -8242,6 +8244,52 @@ async function renderExpenses(params) {
         allLoaded = allLoaded.filter(e => e.id !== removedId);
         applyFilterRender();
       }
+    });
+  }
+
+  /** Open a new, editable draft based on an existing expense. */
+  function duplicateExpenseFromList(id) {
+    const source = allLoaded.find(e => e.id === id);
+    if (!source) return;
+    // Copy only editable expense-form fields. IDs, timestamps, audit fields,
+    // comments, import/source metadata, receipts and booking/itinerary links
+    // belong to the original record and must never flow into a new one.
+    const copy = {
+      title: source.title || '',
+      description: source.description || '',
+      date: source.date || '',
+      category: source.category || 'general',
+      currency: source.currency || trip?.baseCurrency || 'THB',
+      baseCurrency: source.baseCurrency || trip?.baseCurrency || 'THB',
+      subtotalMinor: source.subtotalMinor ?? source.netTotalMinor ?? 0,
+      discountMinor: source.discountMinor || 0,
+      serviceMinor: source.serviceMinor || 0,
+      taxMinor: source.taxMinor || 0,
+      netTotalMinor: source.netTotalMinor || 0,
+      thbRate: source.thbRate || null,
+      payerId: source.payerId || source.paidBy || '',
+      payments: expensePayments(source).map(payment => ({ ...payment })),
+      payerPending: Boolean(source.payerPending),
+      allocations: Array.isArray(source.allocations) ? source.allocations.map(allocation => ({ ...allocation })) : null,
+      splitMethod: source.splitMethod || '',
+      splitIncludesVatSc: source.splitIncludesVatSc,
+      splitInputs: source.splitInputs && typeof source.splitInputs === 'object' ? { ...source.splitInputs } : null,
+      paymentMethod: source.paymentMethod || 'cash',
+      cardName: source.cardName || '',
+      isEstimated: Boolean(source.isEstimated),
+      status: 'active',
+      source: 'manual',
+      itineraryItemId: null,
+      reservationId: null,
+      receiptImage: '',
+      receiptStorage: '',
+      receiptUrl: '',
+      receiptNames: []
+    };
+    openExpenseSheet({
+      tripId, trip, members, items: planItems || [], lang,
+      expense: copy, expenseRates: allLoaded, copyMode: true,
+      onSaved: () => loadMore(true)
     });
   }
 
@@ -9526,13 +9574,14 @@ async function renderExpenseAdd(params) {
  * @param {object[]}    [o.expenseRates]   Trip list, used to resolve THB rates
  * @param {boolean}     [o.lockItinerary]  Hide the picker, show the linked place
  * @param {boolean}     [o.allowDelete]    Offer delete in the footer
+ * @param {boolean}     [o.copyMode]       Prefill a new expense from a copy
  * @param {Function}    [o.onSaved]        (savedId, payload) after a save
  * @param {Function}    [o.onDeleted]      (expenseId) after a delete
  */
 async function openExpenseSheet({
   tripId, trip = null, members = [], items = [], lang = 'th',
   expense = null, defaults = null, item = null, expenseRates = null,
-  lockItinerary = false, allowDelete = false, onSaved = null, onDeleted = null
+  lockItinerary = false, allowDelete = false, copyMode = false, onSaved = null, onDeleted = null
 } = {}) {
   const th = (a, b) => (lang === 'th' ? a : b);
   const baseCurrency = trip?.baseCurrency || 'THB';
@@ -9547,10 +9596,12 @@ async function openExpenseSheet({
       <div class="flex items-start gap-3">
         <div class="row-icon">${icon('receipt', 'w-5 h-5')}</div>
         <div class="min-w-0 flex-1">
-          <h3 class="font-semibold text-base leading-tight" style="font-family: var(--font-display);">${editing ? th('แก้ไขค่าใช้จ่าย','Edit expense') : (item ? th('เพิ่มค่าใช้จ่ายให้สถานที่นี้','Add a cost to this place') : th('เพิ่มค่าใช้จ่าย','Add expense'))}</h3>
+          <h3 class="font-semibold text-base leading-tight" style="font-family: var(--font-display);">${copyMode ? th('ทำซ้ำค่าใช้จ่าย','Duplicate expense') : editing ? th('แก้ไขค่าใช้จ่าย','Edit expense') : (item ? th('เพิ่มค่าใช้จ่ายให้สถานที่นี้','Add a cost to this place') : th('เพิ่มค่าใช้จ่าย','Add expense'))}</h3>
           <p class="text-xs text-[var(--text-secondary)] flex items-center gap-1 flex-wrap">
             ${item ? `${icon('map-pinned', 'w-3 h-3')} <span class="truncate">${escapeHtml(item.title || '')}</span>` : ''}
-            <span class="badge badge-planned text-xs">${th('เมนูเดียวกับหน้าค่าใช้จ่าย','same form as the expenses page')}</span>
+            <span class="badge badge-planned text-xs">${copyMode
+              ? `${icon('copy', 'w-3 h-3')} ${th('คัดลอกข้อมูลแล้ว • ไม่คัดลอกลิงก์ ใบเสร็จ หรือความเห็นเดิม','Details copied • links, receipts and comments are not copied')}`
+              : th('เมนูเดียวกับหน้าค่าใช้จ่าย','same form as the expenses page')}</span>
           </p>
         </div>
         <button class="btn btn-ghost btn-sm" id="sh-close" aria-label="${th('ปิด','Close')}" title="${th('ปิด','Close')}">${icon('x', 'w-4 h-4')}</button>
@@ -9561,7 +9612,7 @@ async function openExpenseSheet({
           ${editing && item ? `<button type="button" id="sh-open-page" class="btn btn-ghost btn-sm">${icon('external-link', 'w-3.5 h-3.5')} ${th('เปิดหน้าเต็ม','Open full page')}</button>` : ''}
           ${editing && allowDelete ? `<button type="button" id="sh-delete" class="btn btn-danger-quiet" title="${t('delete')}">${icon('trash-2', 'w-4 h-4')}</button>` : ''}
           <button type="button" id="sh-cancel" class="btn btn-secondary flex-1">${t('cancel')}</button>
-          <button type="submit" id="sh-save" class="btn btn-primary flex-1">${icon('save', 'w-4 h-4')} ${t('save')}</button>
+          <button type="submit" id="sh-save" class="btn btn-primary flex-1">${icon('save', 'w-4 h-4')} ${copyMode ? th('บันทึกเป็นรายการใหม่','Save as new') : t('save')}</button>
         </div>
       </form>
     </div>
@@ -9650,7 +9701,11 @@ async function openExpenseSheet({
       form.clearPendingReceipt();
       tLoad.close();
       sheet.close();
-      toast.success(editing ? th('บันทึกการแก้ไขแล้ว','Saved') : (item ? th('บันทึกค่าใช้จ่ายแล้ว — แผนอัปเดตตาม','Expense saved — the plan follows') : th('บันทึกค่าใช้จ่ายแล้ว','Expense saved')));
+      toast.success(editing
+        ? th('บันทึกการแก้ไขแล้ว','Saved')
+        : copyMode ? th('สร้างรายการทำซ้ำแล้ว','Duplicate expense created')
+          : item ? th('บันทึกค่าใช้จ่ายแล้ว — แผนอัปเดตตาม','Expense saved — the plan follows')
+            : th('บันทึกค่าใช้จ่ายแล้ว','Expense saved'));
       if (!editing) confetti({ y: 150 });
       onSaved?.(savedId, payload);
     } catch (err) {
