@@ -15,6 +15,11 @@ export function __reset() {
   staleReads.clear();
   batchCreated = 0;
   batchCommitSizes.length = 0;
+  readLatencyMs = 0;
+  writeLatencyMs = 0;
+  readCounts.clear();
+  activeReads = 0;
+  maxConcurrentReads = 0;
 }
 export function __batchStats() {
   return { created: batchCreated, commits: batchCommitSizes.slice() };
@@ -47,17 +52,30 @@ export function __clearStaleGet() { staleReads.clear(); }
 // --- simulated network: read latency + a counter, so the smoke test can prove
 // --- that switching menus does not cost a chain of round trips.
 let readLatencyMs = 0;
+let writeLatencyMs = 0;
 const readCounts = new Map();
+let activeReads = 0;
+let maxConcurrentReads = 0;
 export function __setReadLatency(ms) { readLatencyMs = Math.max(0, Number(ms) || 0); }
+export function __setWriteLatency(ms) { writeLatencyMs = Math.max(0, Number(ms) || 0); }
 export function __readStats() {
   const byPath = Object.fromEntries([...readCounts.entries()].sort((a, b) => b[1] - a[1]));
-  return { total: [...readCounts.values()].reduce((n, v) => n + v, 0), byPath };
+  return {
+    total: [...readCounts.values()].reduce((n, v) => n + v, 0),
+    byPath,
+    maxConcurrent: maxConcurrentReads
+  };
 }
-export function __resetReadStats() { readCounts.clear(); }
+export function __resetReadStats() { readCounts.clear(); activeReads = 0; maxConcurrentReads = 0; }
 function countRead(path) {
   readCounts.set(path, (readCounts.get(path) || 0) + 1);
-  if (!readLatencyMs) return Promise.resolve();
-  return new Promise(r => setTimeout(r, readLatencyMs));
+  activeReads++;
+  maxConcurrentReads = Math.max(maxConcurrentReads, activeReads);
+  if (!readLatencyMs) {
+    activeReads--;
+    return Promise.resolve();
+  }
+  return new Promise(r => setTimeout(() => { activeReads--; r(); }, readLatencyMs));
 }
 
 const segPath = (segs) => segs.filter(s => typeof s === 'string' && s.length).join('/');
@@ -313,6 +331,8 @@ export async function addDoc(coll, data) {
 
 export async function updateDoc(ref, data) {
   denyCheck(ref.path);
+  const writeDelay = writeLatencyMs;
+  if (writeDelay) await new Promise(resolve => setTimeout(resolve, writeDelay));
   const existing = store.get(ref.path);
   if (!existing) throw new Error(`[stub] updateDoc missing doc ${ref.path}`);
   store.set(ref.path, mergeData(existing, data, true));

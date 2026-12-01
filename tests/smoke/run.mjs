@@ -451,6 +451,7 @@ await waitFor(() => text$().includes('โรงแรมฟูจิวิว') 
 check(!!q('.kpi-strip'), 'expenses: KPI strip');
 check(qa('.expense-card').length >= 2, 'expenses: cards rendered');
 check(qa('.expense-card .icon-btn').length >= 2, 'expenses: edit/delete actions per card');
+check(qa('.expense-card [data-act="duplicate"]').length > 0, 'expenses: duplicate action is available on each editable expense');
 await goto('#/trip/t1/expenses/add');
 await waitFor(() => q('form'), { label: 'expense form' });
 check(!!q('#exp-amount, #exp-subtotal, input[type="number"]'), 'expense add: amount field');
@@ -758,6 +759,79 @@ if (delBtn) {
 } else {
   check(false, 'expenses: delete button found');
 }
+
+console.log('\n▶ expenses: duplicate an existing entry as a new expense');
+{
+  const commentsApi = await import(pathToFileURL(path.join(outDir, 'comments/index.js')).href);
+  const notifyApi = await import(pathToFileURL(path.join(outDir, 'notifications/index.js')).href);
+  const sourceId = 'duplicate-source';
+  const sourcePath = `trips/t1/expenses/${sourceId}`;
+  const sourceCommentPath = 'trips/t1/comments/duplicate-source-comment';
+  fsdb.__seed(sourcePath, {
+    title: 'ค่ารถบัสตัวอย่าง', description: 'จากสถานีไปโรงแรม', date: TRIP.startDate,
+    category: 'transport', currency: 'JPY', baseCurrency: 'THB',
+    subtotalMinor: 4400, discountMinor: 0, serviceMinor: 0, taxMinor: 0, netTotalMinor: 4400,
+    thbRate: 0.24, thbMinor: 1056, payerId: 'u2', status: 'active', isEstimated: false,
+    paymentMethod: 'cash', payments: [{ memberId: 'u2', amountMinor: 4400, paymentMethod: 'cash' }],
+    allocations: [{ memberId: 'u1', amountMinor: 2200 }, { memberId: 'u2', amountMinor: 2200 }],
+    source: 'itinerary-estimate', itineraryItemId: 'i1', reservationId: 'reservation-copy-test',
+    receiptImage: 'data:image/png;base64,c21va2U=', receiptStorage: 'inline',
+    receiptUrl: 'https://example.test/original-receipt', receiptNames: ['original.png'],
+    createdBy: 'u2', updatedBy: 'u2', createdByName: 'นุ่น', updatedByName: 'นุ่น',
+    createdAt: { seconds: 1 }, updatedAt: { seconds: 2 }, version: 7
+  });
+  fsdb.__seed(sourceCommentPath, { expenseId: sourceId, text: 'ความเห็นของรายการต้นฉบับ', uid: 'u2', name: 'นุ่น', createdAt: now });
+  expenseModule.invalidateExpensesCache('t1');
+  commentsApi.invalidateComments('t1');
+  const previousNotifyPrefs = notifyApi.readNotifyPrefs();
+  notifyApi.writeNotifyPrefs({ enabled: false });
+  const expensePrefix = 'trips/t1/expenses/';
+  const expenseDocKeys = () => [...fsdb.__store.keys()]
+    .filter(key => key.startsWith(expensePrefix) && !key.slice(expensePrefix.length).includes('/'));
+  const activityPrefix = 'trips/t1/activity/';
+  const notificationPrefix = 'trips/t1/notifications/';
+  const originalExpenseKeys = new Set(expenseDocKeys());
+  const originalActivityKeys = new Set([...fsdb.__store.keys()].filter(key => key.startsWith(activityPrefix)));
+  const originalNotificationKeys = new Set([...fsdb.__store.keys()].filter(key => key.startsWith(notificationPrefix)));
+  try {
+    await goto('#/trip/t1/expenses');
+    await waitFor(() => q(`.expense-card[data-expense="${sourceId}"]`), { label: 'duplicate source card' });
+    await click(`.expense-card[data-expense="${sourceId}"] [data-act="duplicate"]`);
+    await waitFor(() => q('#sh-expense-form'), { label: 'duplicate expense draft' });
+    check(/ทำซ้ำค่าใช้จ่าย/.test(q('.bottom-sheet')?.textContent || ''), 'duplicate: opens a clearly labelled copy draft');
+    check(q('#sh-ex-title')?.value === 'ค่ารถบัสตัวอย่าง' && q('#sh-ex-desc')?.value === 'จากสถานีไปโรงแรม', 'duplicate: editable details are prefilled');
+    check(q('#sh-ex-itinerary')?.value === '' && q('#sh-ex-reservation')?.value === '', 'duplicate: does not reuse the original itinerary or booking link');
+    check(q('#sh-ex-receipt')?.value === '' && q('#sh-ex-receipt-preview')?.classList.contains('hidden'), 'duplicate: does not reuse the original receipt');
+    check(!q('#sh-delete') && /รายการใหม่/.test(q('#sh-save')?.textContent || ''), 'duplicate: save creates a new item instead of editing the source');
+
+    submit(q('#sh-expense-form'));
+    await waitFor(() => expenseDocKeys().some(key => !originalExpenseKeys.has(key)), { label: 'duplicate expense saved' });
+    const duplicateKey = expenseDocKeys().find(key => !originalExpenseKeys.has(key));
+    const duplicate = fsdb.__dump(duplicateKey) || {};
+    const duplicateId = duplicateKey.split('/').pop();
+    check(duplicate.title === 'ค่ารถบัสตัวอย่าง' && duplicate.netTotalMinor === 4400, 'duplicate: saves a separate expense with the copied amount');
+    check(!duplicate.itineraryItemId && !duplicate.reservationId && duplicate.source === 'manual', 'duplicate: creates a standalone entry without inherited links');
+    check(!duplicate.receiptImage && !duplicate.receiptUrl && !duplicate.receiptStorage && !duplicate.receiptNames?.length, 'duplicate: receipt data is not shared with the new entry');
+    check(duplicate.createdBy === 'u1' && duplicate.updatedBy === 'u1' && duplicate.version === 1, 'duplicate: fresh record metadata belongs to the new save');
+    check(fsdb.__dump(sourcePath)?.title === 'ค่ารถบัสตัวอย่าง', 'duplicate: leaves the source expense untouched');
+    check(![...fsdb.__store.values()].some(value => value?.expenseId === duplicateId && value?.text === 'ความเห็นของรายการต้นฉบับ'), 'duplicate: comments remain on the original entry');
+    await waitFor(() => q(`.expense-card[data-expense="${duplicateId}"]`), { label: 'new duplicate displayed in list' });
+    const duplicateCommentButton = q(`.expense-card[data-expense="${duplicateId}"] [data-comment="${duplicateId}"]`);
+    check(!duplicateCommentButton?.querySelector('.icon-btn-badge'), 'duplicate: the new card has no copied comment badge');
+  } finally {
+    notifyApi.writeNotifyPrefs(previousNotifyPrefs);
+    for (const key of expenseDocKeys()) if (!originalExpenseKeys.has(key)) fsdb.__store.delete(key);
+    for (const key of [...fsdb.__store.keys()]) {
+      if (key.startsWith(activityPrefix) && !originalActivityKeys.has(key)) fsdb.__store.delete(key);
+      if (key.startsWith(notificationPrefix) && !originalNotificationKeys.has(key)) fsdb.__store.delete(key);
+    }
+    fsdb.__store.delete(sourceCommentPath);
+    fsdb.__store.delete(sourcePath);
+    expenseModule.invalidateExpensesCache('t1');
+    commentsApi.invalidateComments('t1');
+  }
+}
+await goto('#/trip/t1/expenses');
 
 console.log('\n▶ expenses: แก้ไขในป๊อปอัป + ปุ่มบันทึกลอย (v22)');
 {
@@ -3743,8 +3817,10 @@ console.log('\n▶ v28 requests: no swipe deck, one debt map, compact footer, he
   check(!q('#add-expense-btn'), 'permissions: no “เพิ่มค่าใช้จ่าย” when the admin switched that right off');
   check(/ดูอย่างเดียว/.test(text$()) && !!q('.ro-chip'), 'permissions: a read-only chip explains why the button is gone');
   check(!q('#manage-cats-btn'), 'permissions: the expense-group manager is hidden too');
-  check(!qa('.expense-card [data-act="edit"]').length && !qa('.expense-card [data-act="delete"]').length,
-    'permissions: the row edit/delete buttons are hidden without “แก้ไขค่าใช้จ่าย”');
+  check(!qa('.expense-card [data-act="edit"]').length
+    && !qa('.expense-card [data-act="duplicate"]').length
+    && !qa('.expense-card [data-act="delete"]').length,
+    'permissions: edit, duplicate and delete actions are hidden without “แก้ไขค่าใช้จ่าย”');
   check(q('#fab')?.classList.contains('hidden'), 'permissions: the ＋ FAB stays hidden on the expenses page');
   await goto('#/trip/t1/itinerary');
   await waitFor(() => q('#itin-layout'), { timeout: 8000, label: 'itinerary as member' }).catch(() => {});
@@ -4092,6 +4168,7 @@ console.log('\n▶ memberUids drift: a member document alone must surface the tr
   const mine = await tripsMod.listTrips('u9', false);
   check(mine.some(t => t.id === 'drift1'), `drift: trip found through the member document (${mine.map(t => t.id).join(',')})`);
   check(!mine.some(t => t.id === 'drift2'), 'drift: an inactive member document surfaces nothing');
+  await waitFor(() => (fsdb.__dump('trips/drift1')?.memberUids || []).includes('u9'), { label: 'background memberUids repair' });
   check((fsdb.__dump('trips/drift1')?.memberUids || []).includes('u9'), 'drift: memberUids entry restored for the next sign-in');
   check(!(fsdb.__dump('trips/drift2')?.memberUids || []).includes('u9'), 'drift: inactive member is not restored to memberUids');
   // Admin-side repair rechecks the real member document inside a transaction.

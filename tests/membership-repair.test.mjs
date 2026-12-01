@@ -20,6 +20,14 @@ const members = await import(pathToFileURL(path.join(outDir, 'members/index.js')
 const access = await import(pathToFileURL(path.join(outDir, 'members/access.js')).href);
 const repair = await import(pathToFileURL(path.join(outDir, 'members/repair.js')).href);
 
+async function waitFor(predicate, timeoutMs = 1500) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) throw new Error('Timed out waiting for background repair');
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+}
+
 beforeEach(() => {
   fsdb.__reset();
   authStub.__emitAuth(null);
@@ -137,8 +145,50 @@ test('member discovery finds an existing active member and skips inactive member
   fsdb.__seed('trips/inactive/members/member', { uid: 'member', status: 'inactive' });
   const found = await trips.listTrips('member');
   assert.deepEqual(found.map(t => t.id), ['active']);
-  assert.ok(fsdb.__dump('trips/active').memberUids.includes('member'));
+  await waitFor(() => fsdb.__dump('trips/active').memberUids.includes('member'));
   assert.ok(!fsdb.__dump('trips/inactive').memberUids.includes('member'));
+});
+
+test('a slow best-effort membership repair does not block the trip list', async () => {
+  const tripId = 'background-repair';
+  fsdb.__seed(`trips/${tripId}`, { createdBy: 'admin', memberUids: ['admin'] });
+  fsdb.__seed(`trips/${tripId}/members/member`, { uid: 'member', status: 'active' });
+  fsdb.__setWriteLatency(200);
+
+  const startedAt = Date.now();
+  let found, elapsedMs;
+  try {
+    found = await trips.listTrips('member', false, { fresh: true });
+    elapsedMs = Date.now() - startedAt;
+    assert.ok(elapsedMs < 150, `the trip list should return before the 200 ms repair write (took ${elapsedMs} ms)`);
+    assert.ok(found.some(trip => trip.id === tripId));
+    await waitFor(() => fsdb.__dump(`trips/${tripId}`).memberUids.includes('member'));
+  } finally {
+    fsdb.__setWriteLatency(0);
+  }
+});
+
+test('cold trip-list sources overlap instead of serializing Firestore round trips', async () => {
+  const tripId = 'cold-list-performance';
+  const uid = 'cold-list-member';
+  fsdb.__seed(`trips/${tripId}`, { name: 'Trip', createdBy: uid, memberUids: [uid] });
+  fsdb.__seed(`trips/${tripId}/members/${uid}`, { uid, status: 'active' });
+  fsdb.__setReadLatency(50);
+  fsdb.__resetReadStats();
+
+  const startedAt = Date.now();
+  let found, elapsedMs, reads;
+  try {
+    found = await trips.listTrips(uid, false, { fresh: true });
+    elapsedMs = Date.now() - startedAt;
+    reads = fsdb.__readStats();
+  } finally {
+    fsdb.__setReadLatency(0);
+  }
+  assert.deepEqual(found.map(t => t.id), [tripId]);
+  assert.equal(reads.total, 5, 'the two trip queries, two member discovery queries, and join mirror each read once');
+  assert.ok(reads.maxConcurrent >= 5, `all independent lookups should overlap (observed ${reads.maxConcurrent})`);
+  assert.ok(elapsedMs < 200, `five 50 ms simulated reads should finish within four serial round trips (took ${elapsedMs} ms)`);
 });
 
 test('a failed discovery is not silently presented as an empty membership', async () => {

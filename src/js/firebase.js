@@ -115,18 +115,20 @@ if (isFirebaseConfigured) {
       functions = null;
     }
 
-    const enablePersistence = () => {
+    // Start IndexedDB persistence before the app issues its first Firestore
+    // read. Deferring this to idle (up to 2 s) let the cold-start queries race
+    // ahead of the cache and made repeat/offline visits depend on the network.
+    // The call is non-blocking; unsupported browsers and another active tab are
+    // expected fallbacks and keep working with Firestore's in-memory cache.
+    try {
       enableIndexedDbPersistence(db).catch(err => {
         if (err.code !== 'failed-precondition' && err.code !== 'unimplemented') {
           console.warn('Persistence failed:', err.code);
         }
       });
-    };
-    if (typeof window !== 'undefined') {
-      if ('requestIdleCallback' in window) {
-        requestIdleCallback(enablePersistence, { timeout: 2000 });
-      } else {
-        setTimeout(enablePersistence, 1000);
+    } catch (err) {
+      if (err.code !== 'failed-precondition' && err.code !== 'unimplemented') {
+        console.warn('Persistence failed:', err.code);
       }
     }
     console.log('[Firebase] Initialized OK from', configSource, 'Storage:', storageAvailable ? 'yes' : 'no (free tier fallback)');

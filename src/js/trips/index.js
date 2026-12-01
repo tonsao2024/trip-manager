@@ -1,5 +1,5 @@
 import { db, storage, functions, httpsCallable, serverTimestamp, isStorageAvailable } from '../firebase.js';
-import { getJoinedTrip, listJoinTargets, forgetJoinTarget } from '../members/join.js';
+import { getJoinedTrip, listJoinTargets, rememberedJoinTargets, forgetJoinTarget } from '../members/join.js';
 import { brandPrimary } from '../utils/brand.js';
 import { deleteTransfer } from '../settlement/transfers.js';
 import { collection, collectionGroup, doc, getDoc, getDocFromServer, getDocs, getDocsFromServer, addDoc, setDoc, updateDoc, deleteDoc, writeBatch, runTransaction, query, where, limit, startAfter, arrayUnion, arrayRemove, onSnapshot } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
@@ -12,6 +12,29 @@ import { cachedRead, cacheInvalidate, cacheForget, cacheClear, cacheSet, seedFro
 
 const TRIPS_CACHE_KEY = 'fuji_trips_cache';
 const CACHE_TTL = 10 * 60 * 1000;
+const TRIP_READ_TIMEOUT_MS = 5000;
+const TRIP_READ_BATCH_SIZE = 10;
+
+// Firestore reads can remain pending while a device is offline or a request is
+// stalled. Bound secondary lookups too, and always clear the timer when a read
+// finishes so repeated navigation does not leave a trail of dormant timers.
+function withTimeout(promise, timeoutMs, label) {
+  let timer;
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Timeout ${label}`)), timeoutMs);
+    })
+  ]).finally(() => clearTimeout(timer));
+}
+
+async function allSettledInBatches(items, task, batchSize = TRIP_READ_BATCH_SIZE) {
+  const results = [];
+  for (let i = 0; i < items.length; i += batchSize) {
+    results.push(...await Promise.allSettled(items.slice(i, i + batchSize).map(task)));
+  }
+  return results;
+}
 
 /**
  * Cached trip list.
@@ -184,10 +207,7 @@ async function fetchTripsFromServer(userId, isSuperAdmin = false, { allowCache =
     let cursor = null;
     for (;;) {
       const q = cursor ? query(baseQuery, startAfter(cursor), limit(PAGE)) : query(baseQuery, limit(PAGE));
-      const snap = await Promise.race([
-        (allowCache ? getDocs : getDocsFromServer)(q),
-        new Promise((_, reject) => setTimeout(() => reject(new Error(`Timeout ${label}`)), timeoutMs))
-      ]);
+      const snap = await withTimeout((allowCache ? getDocs : getDocsFromServer)(q), timeoutMs, label);
       out.push(...snap.docs.map(d => ({ id: d.id, ...d.data() })));
       if (snap.docs.length < PAGE) break;
       cursor = snap.docs[snap.docs.length - 1];
@@ -208,59 +228,64 @@ async function fetchTripsFromServer(userId, isSuperAdmin = false, { allowCache =
     }
   }
 
-  // The sources below are MERGED, never alternatives. The old code returned
-  // as soon as one query found something, so a member who had also created a
-  // trip (or vice versa) silently lost the other trips — and when the
-  // `memberUids` array had drifted from the member documents (see
-  // utils/memberUids.js) the member's list came back empty while the admin,
-  // reading the member documents, still saw everybody.
+  // The sources below are MERGED, never alternatives. The old implementation
+  // awaited the memberUids query, the creator query, both collection-group
+  // discovery queries, and the join-request mirror one after another. On a
+  // mobile connection that turned five independent reads into five network
+  // round trips before the trip list could paint.
   const failures = [];
   const noteFailure = (e, source) => {
     failures.push(withSource(e, source));
     console.warn('trip list query failed', source, e?.code || e?.message || e);
   };
+  const readTripSource = async (baseQuery, label, source) => {
+    try { return await readAllPages(baseQuery, label, TRIP_READ_TIMEOUT_MS); }
+    catch (e) { noteFailure(e, source); return []; }
+  };
+  const readJoinTargets = async () => {
+    try { return await withTimeout(listJoinTargets(userId), TRIP_READ_TIMEOUT_MS, 'join targets'); }
+    catch (e) {
+      // Join targets are a recovery path, not a reason to hold the normal trip
+      // list open. Retain the device copy if the mirror read stalls.
+      console.warn('join targets unavailable', e?.code || e?.message || e);
+      return rememberedJoinTargets(userId);
+    }
+  };
 
-  // Source 1: array-contains on memberUids (indexed, scoped to the signed-in user)
-  let listedTrips = [];
-  try {
-    listedTrips = await readAllPages(query(collection(db, 'trips'), where('memberUids', 'array-contains', userId)), 'memberUids', 5000);
-  } catch (e) { noteFailure(e, 'trips.memberUids'); }
+  // Sources 1–4 do not depend on each other. Start them together; any missing
+  // index / denied source is still reported independently below.
+  const [listedTrips, createdTrips, memberCandidates, joinTargetIds] = await Promise.all([
+    readTripSource(
+      query(collection(db, 'trips'), where('memberUids', 'array-contains', userId)),
+      'memberUids', 'trips.memberUids'
+    ),
+    readTripSource(
+      query(collection(db, 'trips'), where('createdBy', '==', userId)),
+      'createdBy', 'trips.createdBy'
+    ),
+    discoverMemberTripCandidates(userId),
+    readJoinTargets()
+  ]);
+  failures.push(...memberCandidates.failures);
 
-  // Source 2: trips this account created (scoped to the signed-in user). A
-  // brand-new account has no trips yet — that is an empty list, not an error.
-  let createdTrips = [];
-  try {
-    createdTrips = await readAllPages(query(collection(db, 'trips'), where('createdBy', '==', userId)), 'createdBy', 5000);
-  } catch (e) { noteFailure(e, 'trips.createdBy'); }
+  // Resolve only member-document candidates not already found by the indexed
+  // list queries. Candidate documents are loaded concurrently (with bounded
+  // timeouts), so a single stalled lookup cannot freeze the page indefinitely.
+  const listedAndCreated = mergeTripsById(listedTrips, createdTrips);
+  const memberDiscovery = await loadTripsFromMemberDocs(
+    userId,
+    memberCandidates.candidates,
+    new Set(listedAndCreated.map(t => t.id))
+  );
+  failures.push(...memberDiscovery.failures);
 
-  // Source 3: the member documents themselves. `trips/{id}/members/{uid}` is
-  // the record the admin sees; finding trips through it makes the list immune
-  // to a stale/missing `memberUids` entry. Each candidate is then read as a
-  // normal trip document (the rules allow that read for a real member), and a
-  // trip found this way gets its `memberUids` entry restored when possible.
-  let discoveredTrips = [];
-  try {
-    const discovery = await discoverTripsByMemberDocs(userId, new Set(
-      [...listedTrips, ...createdTrips].map(t => t.id)
-    ));
-    discoveredTrips = discovery.trips;
-    failures.push(...discovery.failures);
-  } catch (e) {
-    noteFailure(e, 'members discovery');
-  }
-
-  // Source 4: submitted requests + remembered join targets give us exact trip IDs.
-  // Use permission-checked server document reads for those IDs even if list
-  // rules/indexes or member discovery failed, and repair `memberUids` on the way.
-  const knownTrips = mergeTripsById(listedTrips, createdTrips, discoveredTrips);
+  // Source 4: submitted requests + remembered join targets give us exact trip
+  // IDs. Read only ids still missing after the other sources have been merged.
+  const knownTrips = mergeTripsById(listedAndCreated, memberDiscovery.trips);
   const knownIds = new Set(knownTrips.map(t => t.id));
-  const requestTrips = [];
-  try {
-    const discovery = await discoverTripsFromJoinTargets(userId, knownIds);
-    requestTrips.push(...discovery.trips);
-    failures.push(...discovery.failures);
-  } catch (e) { noteFailure(e, 'join targets'); }
-  const trips = mergeTripsById(knownTrips, requestTrips);
+  const requestDiscovery = await discoverTripsFromJoinTargets(userId, knownIds, joinTargetIds);
+  failures.push(...requestDiscovery.failures);
+  const trips = mergeTripsById(knownTrips, requestDiscovery.trips);
   if (trips.length) {
     if (failures.length) Object.defineProperty(trips, 'incomplete', { value: true });
     else setCachedTrips(trips, userId);
@@ -307,94 +332,131 @@ async function restoreOwnListing(trip, userId) {
   }
 }
 
+// Restoring an index is opportunistic: showing trips must not wait for a write
+// that can remain pending while the device is offline. The repair can finish in
+// the background; all failures are handled by restoreOwnListing itself.
+function repairOwnListingsInBackground(trips, userId) {
+  if (!trips?.length) return;
+  void allSettledInBatches(trips, trip => restoreOwnListing(trip, userId)).catch(error => {
+    console.warn('memberUids self-repair batch failed', error?.code || error?.message || error);
+  });
+}
+
 /**
  * Trips found through this account's own join requests (source 4).
  *
- * Only reads: for each remembered/ mirrored trip id, read the trip document
- * from the server. `isTripMember` allows that read exactly when the membership
- * is real (member document present and not inactive), so an approval that
- * landed shows up here even while `memberUids`/indexes are broken, and a
- * request the admin has not approved yet stays invisible.
+ * Only reads: for each remembered/mirrored trip id, verify actual trip access.
+ * A request alone never grants membership; inactive or unapproved members stay
+ * invisible. The target ids are read in parallel, with a timeout per trip.
  */
-async function discoverTripsFromJoinTargets(userId, knownIds = new Set()) {
+async function discoverTripsFromJoinTargets(userId, knownIds = new Set(), targetIds = null) {
   const trips = [];
   const failures = [];
   if (!db || !userId) return { trips, failures };
-  let tripIds = [];
-  try {
-    tripIds = (await listJoinTargets(userId)).filter(id => !knownIds.has(id));
-  } catch (e) {
-    console.warn('join targets unavailable', e?.code || e?.message || e);
-    return { trips, failures };
+  let targets = targetIds;
+  if (!Array.isArray(targets)) {
+    try { targets = await withTimeout(listJoinTargets(userId), TRIP_READ_TIMEOUT_MS, 'join targets'); }
+    catch (e) {
+      console.warn('join targets unavailable', e?.code || e?.message || e);
+      return { trips, failures };
+    }
   }
-  const results = await Promise.allSettled(tripIds.map(id => getJoinedTrip(id, userId)));
+  const tripIds = [...new Set(targets)].filter(id => !knownIds.has(id));
+  const results = await allSettledInBatches(tripIds, id =>
+    withTimeout(getJoinedTrip(id, userId), TRIP_READ_TIMEOUT_MS, `trip read (join target ${id})`)
+  );
+  const repairs = [];
   for (let i = 0; i < results.length; i++) {
     const result = results[i];
     const tripId = tripIds[i];
     if (result.status === 'fulfilled' && result.value) {
       const trip = result.value;
-      await restoreOwnListing(trip, userId);
+      repairs.push(trip);
       forgetJoinTarget(userId, tripId);
       trips.push(trip);
     } else if (result.status === 'rejected') {
       failures.push(withSource(result.reason, `trip read (join target ${tripId})`));
     }
   }
+  // Membership repair is best-effort and must not hold the trip selector open.
+  repairOwnListingsInBackground(repairs, userId);
   return { trips, failures };
 }
 
 /**
- * Find trips through this account's member documents (collection group over
- * every `members` subcollection), for member docs whose `memberUids` entry on
- * the trip document is missing. Returns full trip documents; inactive member
- * documents never grant a trip. Best-effort self-repair: a trip found here is
- * missing the caller's uid in `memberUids`, so the entry is restored (the
- * rules allow a member to restore *their own* listing only; under older rules
- * the write is denied and simply retried on the next sign-in).
+ * Look up collection-group candidates independently from the indexed trip
+ * queries. This is the recovery path for a stale/missing `memberUids` value.
  */
-async function discoverTripsByMemberDocs(userId, knownTripIds = new Set()) {
-  if (!db || !userId || typeof collectionGroup !== 'function') {
-    return { trips: [], failures: [withSource(new Error('Member discovery is unavailable'), 'members discovery')] };
-  }
-  const tripIds = new Set(knownTripIds);
+async function discoverMemberTripCandidates(userId) {
   const failures = [];
   const candidates = new Map(); // tripId -> member document data
-  // Account members are keyed by `uid`; a local member linked to an account
-  // later is found through `authUid` instead (see utils/memberUids.js).
-  for (const field of ['uid', 'authUid']) {
-    try {
-      const snap = await getDocs(query(collectionGroup(db, 'members'), where(field, '==', userId)));
-      for (const memberDoc of snap.docs) {
-        const data = memberDoc.data() || {};
-        // Same definition of “revoked” as the rules and the member roster:
-        // `inactive` (current) and the legacy `disabled` spelling.
-        if (isInactiveMember(data)) continue;
-        const tripId = tripIdFromMemberPath(memberDoc.ref?.path || '');
-        if (tripId && !candidates.has(tripId)) candidates.set(tripId, data);
-      }
-    } catch (e) {
-      // One missing index or denied query must not discard results from the other.
-      console.warn(`member-document discovery (${field}) unavailable`, e?.code || e?.message || e);
-      failures.push(withSource(e, `members discovery (${field})`));
-    }
+  if (!db || !userId || typeof collectionGroup !== 'function') {
+    return { candidates, failures: [withSource(new Error('Member discovery is unavailable'), 'members discovery')] };
   }
 
-  const trips = [];
-  for (const tripId of candidates.keys()) {
-    if (tripIds.has(tripId)) continue;
+  // A regular account's member docs use `uid`; a linked legacy member can use
+  // `authUid`. These queries are independent and should share one network wait.
+  const results = await Promise.all(['uid', 'authUid'].map(async field => {
     try {
-      const snap = await getDoc(doc(db, 'trips', tripId));
-      if (!snap.exists()) continue;
-      const trip = { id: snap.id, ...snap.data() };
-      trips.push(trip);
-      await restoreOwnListing(trip, userId);
-    } catch (e) {
-      // Not actually readable (inactive/removed member, rules not yet
-      // published): skip this candidate, never fail the whole list.
-      console.warn('discovered trip not readable', tripId, e?.code || e?.message);
-      failures.push(withSource(e, `trip read after discovery (${tripId})`));
+      const snap = await withTimeout(
+        getDocs(query(collectionGroup(db, 'members'), where(field, '==', userId))),
+        TRIP_READ_TIMEOUT_MS,
+        `members discovery (${field})`
+      );
+      return { field, docs: snap.docs };
+    } catch (error) {
+      return { field, error };
+    }
+  }));
+
+  for (const { field, docs = [], error } of results) {
+    if (error) {
+      // One missing index or denied query must not discard results from the other.
+      console.warn(`member-document discovery (${field}) unavailable`, error?.code || error?.message || error);
+      failures.push(withSource(error, `members discovery (${field})`));
+      continue;
+    }
+    for (const memberDoc of docs) {
+      const data = memberDoc.data() || {};
+      // Same definition of “revoked” as the rules and the member roster:
+      // `inactive` (current) and the legacy `disabled` spelling.
+      if (isInactiveMember(data)) continue;
+      const tripId = tripIdFromMemberPath(memberDoc.ref?.path || '');
+      if (tripId && !candidates.has(tripId)) candidates.set(tripId, data);
     }
   }
+  return { candidates, failures };
+}
+
+/**
+ * Load only member-discovered trips not already returned by the indexed queries.
+ * Reads run together and have a deadline; self-repair remains best-effort and
+ * cannot keep the trip selector spinning after the trip data is available.
+ */
+async function loadTripsFromMemberDocs(userId, candidates, knownTripIds = new Set()) {
+  const failures = [];
+  const tripIds = [...candidates.keys()].filter(id => !knownTripIds.has(id));
+  const results = await allSettledInBatches(tripIds, tripId =>
+    withTimeout(getDoc(doc(db, 'trips', tripId)), TRIP_READ_TIMEOUT_MS, `trip read after discovery (${tripId})`)
+  );
+  const trips = [];
+  for (let i = 0; i < results.length; i++) {
+    const result = results[i];
+    const tripId = tripIds[i];
+    if (result.status === 'rejected') {
+      // Not actually readable (inactive/removed member, rules not yet
+      // published): skip this candidate, never fail the whole list.
+      console.warn('discovered trip not readable', tripId, result.reason?.code || result.reason?.message);
+      failures.push(withSource(result.reason, `trip read after discovery (${tripId})`));
+      continue;
+    }
+    const snap = result.value;
+    if (!snap.exists()) continue;
+    trips.push({ id: snap.id, ...snap.data() });
+  }
+  // Repair missing memberUids in the background; a pending write cannot keep
+  // the now-verified trip list spinning.
+  repairOwnListingsInBackground(trips, userId);
   return { trips, failures };
 }
 
