@@ -1411,7 +1411,7 @@ async function showNotifyHelpSheet() {
     ],
     push: [
       th('ให้ผู้ดูแลตั้ง FIREBASE_PUSH_SERVICE_ACCOUNT และ PUSH_ACTIONS_ENABLED=true แล้วตรวจ workflow Send FCM Push (Spark) — docs/PUSH-ACTIONS.md', 'Set FIREBASE_PUSH_SERVICE_ACCOUNT and PUSH_ACTIONS_ENABLED=true, then check Send FCM Push (Spark) — docs/PUSH-ACTIONS.md'),
-      th('รอรอบส่งปกติทุก 30 นาที (GitHub อาจเริ่มช้า); การโหลดกระดิ่งไม่ส่ง Push ซ้ำ', 'Wait for the normal 30-minute schedule (GitHub may start late); reloading the bell does not resend Push'),
+      th('รอรอบส่งปกติวันละ 2 ครั้ง (GitHub อาจเริ่มช้าหรือข้ามรอบ); การโหลดกระดิ่งไม่ส่ง Push ซ้ำ', 'Wait for the twice-daily schedule (GitHub may start late or skip a run); reloading the bell does not resend Push'),
       th('ให้ผู้ดูแลตั้ง GitHub Actions secret ชื่อ FCM_VAPID_KEY = “Key pair” จาก Firebase Console → Project settings → Cloud Messaging → Web Push certificates', 'Ask the owner to set the FCM_VAPID_KEY GitHub Actions secret = “Key pair” from Firebase Console → Project settings → Cloud Messaging → Web Push certificates'),
       th('บน iPhone/iPad ต้อง “เพิ่มไปที่หน้าจอโฮม” ก่อน (iOS 16.4+)', 'On iPhone/iPad the app must be added to the Home Screen first (iOS 16.4+)'),
       th('เปิดแอปใหม่ → การตั้งค่า → การแจ้งเตือน → “เปิด Push บนอุปกรณ์นี้”', 'Reopen the app → Settings → Notifications → “Turn push on here”')
@@ -1946,7 +1946,7 @@ function notificationSettingsCardsHtml({ lang = 'th', perms = {}, tripSettings =
     <div class="card p-4 space-y-3" id="notify-push-card" data-settings-section="notify">
       <h3 class="font-semibold flex items-center gap-2">${icon('bell-ring', 'w-4 h-4')} ${th('แจ้งเตือนแบบพุช (Web Push)', 'Web Push (FCM)')}
         <span class="badge ${isOn ? 'badge-completed' : 'badge-planned'} text-xs">${isOn ? th('เปิดอยู่', 'On') : th('ปิดอยู่', 'Off')}</span></h3>
-      <p class="text-xs text-[var(--text-secondary)]">${th('แจ้งเตือนผ่าน FCM ได้แม้ปิดแอป โดย GitHub Actions ส่งคิวปกติทุก 30 นาที (อาจล่าช้า) — Firebase ยังเป็น Spark', 'FCM can reach this device with the app closed. GitHub Actions sends the queue normally every 30 minutes (possibly delayed). Firebase stays on Spark.')}</p>
+      <p class="text-xs text-[var(--text-secondary)]">${th('แจ้งเตือนผ่าน FCM ได้แม้ปิดแอป โดย GitHub Actions ส่งคิวปกติวันละ 2 ครั้ง (อาจล่าช้า) — Firebase ยังเป็น Spark', 'FCM can reach this device with the app closed. GitHub Actions sends the queue twice daily (possibly delayed). Firebase stays on Spark.')}</p>
       ${statusRow(support.supported, th('เบราว์เซอร์รองรับ', 'Browser support'), support.supported ? th('รองรับ', 'supported') : (support.message || th('ไม่รองรับ', 'not supported')))}
       ${statusRow(permission === 'granted', th('สิทธิ์การแจ้งเตือน', 'Notification permission'), permissionText)}
       ${statusRow(Boolean(vapid), th('คีย์เว็บพุช (VAPID)', 'VAPID key'), vapid ? th('พร้อมใช้งาน', 'configured') : th('ยังไม่ได้ตั้ง — ติดต่อผู้ดูแลเว็บไซต์', 'not configured — contact the site admin'))}
@@ -2011,8 +2011,8 @@ function bindNotificationSettings({ tripId, lang = 'th', perms = {}, params = nu
     if (!id) { toast.error(th('ส่งไม่สำเร็จ — ตรวจสิทธิ์/การเชื่อมต่อ', 'Could not send — check permissions/connection')); return; }
     await reloadNotifications(tripId);
     // A local system popup would falsely look like a successful remote send.
-    toast.success(th('เพิ่มคิวทดสอบแล้ว — รอ GitHub Actions รอบถัดไป (ปกติทุก 30 นาทีและอาจล่าช้า)',
-      'Test queued — wait for the next GitHub Actions run (normally every 30 minutes, possibly delayed)'));
+    toast.success(th('เพิ่มคิวทดสอบแล้ว — รอ GitHub Actions รอบถัดไป (ปกติวันละ 2 ครั้งและอาจล่าช้า)',
+      'Test queued — wait for the next GitHub Actions run (normally twice daily, possibly delayed)'));
     paintNotificationSheetIfOpen();
   });
 

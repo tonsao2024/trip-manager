@@ -62,7 +62,7 @@ Modern, production-ready trip planner with group expense splitting, smart schedu
 > directory records to the browser. See [Deploy Guide](docs/DEPLOY.md) for the feature matrix and rollout.
 > Firestore rules/indexes deploy separately from GitHub Pages. The in-app bell and delayed Push sender
 > continue to use Firestore + **FCM/GitHub Actions**, not Cloud Functions — see
-> [ตั้งค่า Push](docs/PUSH-ACTIONS.md). Push is best-effort (normally every 30 minutes).
+> [ตั้งค่า Push](docs/PUSH-ACTIONS.md). Push is best-effort (normally twice a day).
 
 > **v47 — 20 Nov 2026, เอกสารสำคัญมี “เจ้าของเอกสาร” กรองได้ + แก้ไฮไลต์กลุ่มย่อยที่เลือกแล้วไม่ติดสี.**
 > ตามคำขอของเจ้าของโปรเจกต์ 2 ข้อ.
@@ -659,7 +659,7 @@ does not allow OAuth inside embedded webviews at all. The login screen now detec
   `FCM_VAPID_KEY` injection, so the live site keeps saying “Web Push ยังไม่พร้อม”).
 - Add the Actions secret `FCM_VAPID_KEY` (Firebase Console → Project settings → Cloud Messaging →
   Web Push certificates → *Key pair*) and configure the
-  [Actions sender](docs/PUSH-ACTIONS.md). It sends the queue normally every 30 minutes (not instantly).
+  [Actions sender](docs/PUSH-ACTIONS.md). It sends the queue normally twice a day (not instantly).
 - Push to `main` → the `Deploy GitHub Pages` workflow injects the key, deploys, and verifies the key
   is really on the live site. No build step needed. `index.html` is the entry.
 - First load will show the config screen if no Firebase config — paste JSON and reload.
