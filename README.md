@@ -64,6 +64,31 @@ Modern, production-ready trip planner with group expense splitting, smart schedu
 > continue to use Firestore + **FCM/GitHub Actions**, not Cloud Functions — see
 > [ตั้งค่า Push](docs/PUSH-ACTIONS.md). Push is best-effort (normally every 30 minutes).
 
+> **v48 — 2 Dec 2026, แผนที่หนี้: เส้นพัดออกจากตัวคน ไม่ซ้อนกัน + ทุกเส้นมีเลขกำกับ + ชี้ที่เส้นแล้วเส้นสว่าง.**
+> ตามคำขอของเจ้าของโปรเจกต์: *“แผนที่หนี้ ยังพบว่า เมื่อมีธุรกรรมมากขึ้น และมีผู้จ่ายเงินมากขึ้นหรือรับเงินมากขึ้น
+> ทำให้เส้นแสดงผลงงทับกัน และบางเส้นตัวเลขไม่แสดง”*. สาเหตุใน v47: ทุกเส้นออกจาก avatar ชี้ตรงไปศูนย์กลางอีกฝ่าย
+> (คนอีกฟากวงจึงอยู่ใน “มุมเดียวกัน” และเส้นวิ่งซ้อนเป็นปึก หัวลูกศรกองจุดเดียว), เส้นทุกเส้นโค้งเข้าศูนย์กลางค่าคงที่
+> + เรียงคนรอบวงด้วย barycentre รอบเดียว (จุดไขว้มาก), และเมื่อ plate กับจุดเลขหาที่ไม่ได้ placement เป็น `none`
+> → **เส้นนั้นไม่มีเลข**. ตอนนี้ (`src/js/utils/debtMap.js`): **(1)** `debtMapEdgeGeometry()` — ทุกยอดโอนเป็น cubic Bézier
+> ที่ออก/เข้า avatar ตาม **มุมของพัด** ของตัวคนนั้น: มุมของเส้นทุกเส้นที่เกี่ยวกับ avatar เดียวกันถูกถ่างห่าง ≥ 24°
+> (มือถือ 20°) ด้วย isotonic regression บนวงกลม (`debtMapSpreadAngles`) และไม่มีเส้นถูกดันออกจากทิศธรรมชาติเกิน 28°
+> (`reach`, กัน S-curve เวลา 1 เส้นห่าง ๆ ลากพัดทั้งพัด) แต่ละเส้นโค้งเข้าหาศูนย์กลาง `bend` 16° — ด้านที่ไม่มีชื่อ;
+> **(2)** `debtMapOrderNodes()` — barycentre sweep จาก 3 จุดตั้งต้น (ลำดับเดิม + BFS/DFS ของกราฟโอน) เก็บอันดับที่
+> จุดไขว้น้อยสุด ไม่มีทางแย่กว่าเดิม (chain 10 คนแบบพับ 8 จุดไขว้ → 0); **(3)** `layoutDebtMapAmounts()` ไม่คืน `none`
+> อีก: ไม่มีจุดว่างก็ยังวางจุดเลข **บนเส้นตัวเอง** ตรงที่ทับน้อยสุด (ชื่อคน > plate > จุดอื่น) — ทุกเส้นมีเลขเสมอ
+> (10 คน 45 ยอด: 41 plate + 4 จุดเลข, ก่อนแก้หลายเส้นหาย); **(4)** `bindDebtMap()` — ทุกเส้นมี stroke โปร่งใสกว้าง 16px
+> (`.debt-map-edge-hit`) ชี้/แตะถูกง่าย, ชี้ที่เส้นหรือป้ายยอดแล้วเส้นนั้นสว่าง ที่เหลือจาง **และแถวในรายการติดสี**
+> (`.debt-tx-row.is-focus`), แตะ = ปักหมุด; กติกา hover เปลี่ยนเป็น `path:not(.debt-map-edge-hit)` ไม่ให้ stroke
+> โปร่งใสหดตอน hover. ผลจากการเรนเดอร์จริง (8 คน 27 ยอด / 10 คน 45 ยอด / 12 คน hub 31 ยอด / มือถือ 6 คน 15 ยอด):
+> หัวลูกศรกระจายรอบ avatar แทนกองจุดเดียว, จุดไขว้ลดลง, เส้นไร้เลข 0. ตรวจ: **296 unit tests**
+> (เพิ่ม `testDebtMapSpreadAngles…`, `testDebtMapArcsFanOut…`, `testDebtMapOrderingMinimisesCrossings`,
+> `testDebtMapHelpersAcceptCubicArcs`, `testDebtMapFanOutIsWiredIntoTheApp`; แก้ `testCrowdedDebtMapFallsBackToNumbers`),
+> `npm run test:smoke` 991 เช็ก (เพิ่ม 6 เช็ก “debt map: …” สำหรับ cubic / พัด / hit stroke / เลขครบ / ไฮไลต์จากเส้น;
+> 23 ข้อ PNG เป็นข้อจำกัด jsdom เดิม). Cache-buster: `?v=48` ทุกไฟล์ + `&debt-fan=1` (`components.css`,
+> `dimension.css`, `app.js`). ภาพก่อน/หลัง: `docs/preview/before/v47-debt-map-dense.png` →
+> `docs/preview/after/v48-debt-map-dense.png` (+ `-very-dense.png`) · อ่านเหตุผล/พารามิเตอร์ทั้งหมดที่
+> [`docs/DEBTMAP-FANOUT-2026-12-02.md`](docs/DEBTMAP-FANOUT-2026-12-02.md).
+>
 > **v47 — 20 Nov 2026, เอกสารสำคัญมี “เจ้าของเอกสาร” กรองได้ + แก้ไฮไลต์กลุ่มย่อยที่เลือกแล้วไม่ติดสี.**
 > ตามคำขอของเจ้าของโปรเจกต์ 2 ข้อ.
 > **(1) เอกสารสำคัญ (`#/trip/:id/documents`)** — ตอนเพิ่ม/แก้เอกสารมีช่องเจ้าของให้เลือก *สมาชิกในทริป* ได้หลายคน

@@ -7,6 +7,23 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 
 function assert(condition, message) { if (!condition) throw new Error(message); }
 
+const DEG = Math.PI / 180;
+/** Smallest signed difference between two angles, in (−π, π]. */
+const angleDelta = (a, b) => {
+  let d = (a - b) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d <= -Math.PI) d += Math.PI * 2;
+  return d;
+};
+/** Smallest pairwise angular distance within a fan (radians). */
+const minSeparation = (angles) => {
+  let best = Infinity;
+  for (let i = 0; i < angles.length; i++) {
+    for (let j = i + 1; j < angles.length; j++) best = Math.min(best, Math.abs(angleDelta(angles[i], angles[j])));
+  }
+  return best;
+};
+
 const bezier = (edge, t) => {
   const inverse = 1 - t;
   return {
@@ -92,32 +109,234 @@ export function testDebtMapAmountsAvoidMemberLabelsAndEachOther() {
   }
 }
 
-// A dense drawing never invents room: it drops to numbered dots and, when even a
-// dot cannot fit, to nothing at all (the numbered list still shows the amount).
+// A dense drawing never invents room: it drops to numbered dots — and (v48) it
+// never drops the dot itself, so no line is left without its number.
 export function testCrowdedDebtMapFallsBackToNumbers() {
   const edges = Array.from({ length: 10 }, (_, i) => ({
     start: { x: 5, y: 20 }, control: { x: 30, y: 20 }, end: { x: 55, y: 20 }, label: `฿${i + 1}.00`
   }));
   const result = layoutDebtMapAmounts(edges, [], { width: 60, height: 40 });
   assert(result.every(item => item.kind !== 'label'), 'a tiny drawing has no room for amount plates');
-  assert(result.some(item => item.kind === 'number'), 'transfers keep a numbered dot when the plate does not fit');
+  // v48 (owner: “บางเส้นตัวเลขไม่แสดง”): a crowded sheet used to give up on a line
+  // and leave it unmarked. Now every transfer keeps its numbered dot.
+  assert(result.every(item => item.kind === 'number'), 'every transfer keeps its numbered dot — no line is left unmarked');
   assert(result.every(item => item.x >= 0 && item.x <= 60 && item.y >= 0 && item.y <= 40), 'every placement stays inside the drawing');
+  assert(result.every(item => Math.abs(item.y - 20) < 0.001), 'a crowded dot still sits on its own line');
+  assert(result.every(item => item.label.startsWith('฿')), 'a crowded dot still knows its amount');
 
-  const boxed = result.filter(item => item.box);
+  // Given room along the line (but none for a plate: the sheet is only 36 high),
+  // the dots spread out instead of piling up.
+  const roomy = layoutDebtMapAmounts(
+    edges.map(e => ({ ...e, start: { x: 5, y: 18 }, control: { x: 30, y: 18 }, end: { x: 395, y: 18 } })), [],
+    { width: 400, height: 36, numberSize: 10 }
+  );
+  assert(roomy.every(item => item.kind === 'number' && !item.crowded), 'with room, every dot finds a free spot');
+  const boxed = roomy.filter(item => item.box);
   for (let i = 0; i < boxed.length; i++) {
     for (let j = i + 1; j < boxed.length; j++) {
-      assert(!shares(boxed[i].box, boxed[j].box, 2), 'number dots never overlap each other');
+      assert(!shares(boxed[i].box, boxed[j].box, 2), 'number dots never overlap each other when the line has room');
     }
   }
 
-  // Impossible canvas → the transfer reports “none” instead of drawing off-screen.
-  const hopeless = layoutDebtMapAmounts(
-    [{ start: { x: 0, y: 0 }, control: { x: 1, y: 1 }, end: { x: 2, y: 2 }, label: '฿1.00' }],
-    [],
-    { width: 20, height: 20 }
-  );
+  // When every spot is taken, the crowded dot prefers the cheaper overlap: another
+  // transfer's plate (which it only partly hides) over a person's name.
+  const nameLeft = { left: 0, right: 150, top: 0, bottom: 200 };
+  const nameRight = { left: 250, right: 400, top: 0, bottom: 200 };
+  const two = layoutDebtMapAmounts([
+    { start: { x: 50, y: 100 }, control: { x: 200, y: 100 }, end: { x: 350, y: 100 }, label: '฿1.00' },
+    { start: { x: 100, y: 100 }, control: { x: 200, y: 100 }, end: { x: 300, y: 100 }, label: '฿2.00' }
+  ], [nameLeft, nameRight], { width: 400, height: 200, numberSize: 10 });
+  assert(two[0].kind === 'label', 'the first transfer keeps its plate between the two names');
+  const crowdedDot = two[1];
+  assert(crowdedDot.kind === 'number' && crowdedDot.crowded === true, 'the second transfer falls back to a crowded dot');
+  assert(!shares(crowdedDot.box, nameLeft, 0) && !shares(crowdedDot.box, nameRight, 0), 'the crowded dot stays off the names');
+  assert(shares(crowdedDot.box, two[0].box, 0), '…and sits on the plate instead, which it only partly hides');
+
+  // No geometry at all → the transfer reports “none” instead of throwing.
+  const hopeless = layoutDebtMapAmounts([{ label: '฿1.00' }], [], { width: 20, height: 20 });
   assert(hopeless[0].kind === 'none', 'a broken canvas degrades to the list instead of throwing');
   assert(hopeless[0].box === null, 'a “none” placement has no collision box');
+}
+
+// v48 — the fan: angles around one person are pushed apart to at least `minGap`,
+// each moving as little as possible, order preserved, centre of the fan kept.
+export async function testDebtMapSpreadAnglesKeepOrderGapAndCentre() {
+  const { debtMapSpreadAngles } = await import('../../src/js/utils/debtMap.js');
+  const fan = [350, 0, 5, 10].map(d => d * DEG);          // a 20° fan across north
+  const spaced = debtMapSpreadAngles(fan, 20 * DEG);
+  assert(spaced.length === 4, 'one spaced angle per input');
+  assert(minSeparation(spaced) >= 20 * DEG - 1e-9, 'neighbours end up at least minGap apart (across the 0° wrap too)');
+  // Least squares keeps every block's mean, so the fan as a whole does not drift.
+  const drift = spaced.reduce((sum, a, i) => sum + angleDelta(a, fan[i]), 0);
+  assert(Math.abs(drift) < 1e-9, 'the fan keeps its centre (no net drift)');
+  assert(spaced.every((a, i) => Math.abs(angleDelta(a, fan[i])) < 60 * DEG), 'each angle moves only as far as it must');
+  // A fan with room already is left alone; a single angle has nothing to spread against.
+  const wide = [0, 90, 180, 270].map(d => d * DEG);
+  assert(debtMapSpreadAngles(wide, 20 * DEG).every((a, i) => Math.abs(angleDelta(a, wide[i])) < 1e-9), 'a fan that already has its gaps is unchanged');
+  assert(debtMapSpreadAngles([1.234], 1).length === 1 && debtMapSpreadAngles([], 1).length === 0, 'degenerate fans are returned as given');
+}
+
+// v48 (owner: “เมื่อมีธุรกรรมมากขึ้น … เส้นแสดงผลงงทับกัน”): lines that share a
+// payer or a receiver leave / arrive at distinct angles — a fan around the
+// avatar, not a stack of strokes on one ray.
+export async function testDebtMapArcsFanOutAroundSharedPeople() {
+  const { debtMapEdgeGeometry } = await import('../../src/js/utils/debtMap.js');
+  const centre = { x: 500, y: 300 };
+  const pts = Array.from({ length: 8 }, (_, i) => {
+    const a = -Math.PI / 2 + (i / 8) * Math.PI * 2;
+    return { x: centre.x + 400 * Math.cos(a), y: centre.y + 200 * Math.sin(a) };
+  });
+  // person 0 pays everyone; everyone pays person 4 — two busy people.
+  const pairs = [];
+  for (let i = 1; i < 8; i++) pairs.push([0, i]);
+  for (let i = 1; i < 8; i++) if (i !== 4) pairs.push([i, 4]);
+  const arcs = debtMapEdgeGeometry(pairs.map(([a, b]) => ({ p1: pts[a], p2: pts[b] })), { centre, nodeRadius: 25, minGap: 24 });
+
+  assert(arcs.length === pairs.length, 'one arc per transfer');
+  arcs.forEach((arc, i) => {
+    const [from, to] = pairs[i];
+    assert(/^M[-\d.,]+ C[-\d., ]+ [-\d., ]+ [-\d.,]+$/.test(arc.d), 'every arc is a cubic Bézier path');
+    assert(Math.abs(Math.hypot(arc.start.x - pts[from].x, arc.start.y - pts[from].y) - 31) < 1e-6, 'the arc starts just outside the payer avatar');
+    assert(Math.abs(Math.hypot(arc.end.x - pts[to].x, arc.end.y - pts[to].y) - 34) < 1e-6, 'the arc ends just outside the receiver avatar');
+    // The handles follow the fan angles, so the stroke really leaves / arrives there.
+    const leaving = Math.atan2(arc.control.y - arc.start.y, arc.control.x - arc.start.x);
+    const arriving = Math.atan2(arc.control2.y - arc.end.y, arc.control2.x - arc.end.x);
+    assert(Math.abs(angleDelta(leaving, arc.departure)) < 1e-6, 'the first handle follows the departure angle');
+    assert(Math.abs(angleDelta(arriving, arc.arrival)) < 1e-6, 'the second handle follows the arrival angle');
+  });
+
+  const leavingPayer = arcs.filter((_, i) => pairs[i][0] === 0);
+  const arrivingAtReceiver = arcs.filter((_, i) => pairs[i][1] === 4);
+  assert(leavingPayer.length === 7 && arrivingAtReceiver.length === 7, 'the busy people have seven lines each');
+  assert(minSeparation(leavingPayer.map(a => a.departure)) >= 24 * DEG - 1e-9, 'lines leaving the same payer are ≥ minGap apart');
+  assert(minSeparation(arrivingAtReceiver.map(a => a.arrival)) >= 24 * DEG - 1e-9, 'lines arriving at the same receiver are ≥ minGap apart');
+  // Which also means the strokes are physically apart where they meet the avatar.
+  for (const group of [leavingPayer.map(a => a.start), arrivingAtReceiver.map(a => a.end)]) {
+    for (let i = 0; i < group.length; i++) {
+      for (let j = i + 1; j < group.length; j++) {
+        assert(Math.hypot(group[i].x - group[j].x, group[i].y - group[j].y) >= 2 * 31 * Math.sin(12 * DEG) - 1e-6,
+          'two lines sharing a person never touch the avatar at the same spot');
+      }
+    }
+  }
+  // The old routing pointed every line straight at the other avatar: from person 0
+  // (top of the ring) persons 1 and 7 sit 12° and 168° away, so without the fan two
+  // lines would be far closer than minGap. Here they are not.
+  const natural = leavingPayer.map((_, k) => Math.atan2(pts[k + 1].y - pts[0].y, pts[k + 1].x - pts[0].x));
+  assert(minSeparation(natural) < 24 * DEG, 'the fixture really is a case the old routing glued together');
+
+  // Every arc whose chord has a centre side (i.e. is not a diameter) bows towards
+  // the ring's centre — the side with no name labels — measured across its chord.
+  let bowedInwards = 0;
+  let checked = 0;
+  arcs.forEach((arc, i) => {
+    const [from, to] = pairs[i];
+    const chordMid = { x: (pts[from].x + pts[to].x) / 2, y: (pts[from].y + pts[to].y) / 2 };
+    if (Math.hypot(chordMid.x - centre.x, chordMid.y - centre.y) < 60) return;   // through the middle: no centre side
+    checked++;
+    const mid = { x: (arc.start.x + arc.end.x) / 2, y: (arc.start.y + arc.end.y) / 2 };
+    const len = Math.hypot(arc.end.x - arc.start.x, arc.end.y - arc.start.y) || 1;
+    const ux = (arc.end.x - arc.start.x) / len, uy = (arc.end.y - arc.start.y) / len;
+    // the chord's perpendicular that points at the centre
+    let nx = -uy, ny = ux;
+    if (nx * (centre.x - chordMid.x) + ny * (centre.y - chordMid.y) < 0) { nx = -nx; ny = -ny; }
+    const t = 0.5;
+    const u = 1 - t;
+    const onCurve = {
+      x: u * u * u * arc.start.x + 3 * u * u * t * arc.control.x + 3 * u * t * t * arc.control2.x + t * t * t * arc.end.x,
+      y: u * u * u * arc.start.y + 3 * u * u * t * arc.control.y + 3 * u * t * t * arc.control2.y + t * t * t * arc.end.y
+    };
+    const across = (onCurve.x - mid.x) * nx + (onCurve.y - mid.y) * ny;
+    assert(across > 0, 'an arc bows towards the middle of the ring, away from the names');
+    if (across > 4) bowedInwards++;
+  });
+  assert(checked > arcs.length / 2 && bowedInwards === checked, 'every arc with a centre side visibly bows inwards');
+  // Degenerate input is harmless.
+  assert(debtMapEdgeGeometry([], { centre }).length === 0, 'no transfers → no arcs');
+  assert(debtMapEdgeGeometry([{ p1: pts[0] }], { centre }).length === 0, 'a transfer without both people is skipped');
+}
+
+// v48 — the ring order is chosen for the fewest crossing lines, and is never
+// worse than the order the caller already had.
+export async function testDebtMapOrderingMinimisesCrossings() {
+  const { debtMapOrderNodes } = await import('../../src/js/utils/debtMap.js');
+  const n = 10;
+  const ids = Array.from({ length: n }, (_, i) => `p${i}`);
+  const angleOf = (i) => -Math.PI / 2 + (i / n) * Math.PI * 2;
+  const crossings = (order, pairs) => {
+    const pos = new Map(order.map((id, i) => [id, i]));
+    const lines = pairs.map(([a, b]) => [Math.min(pos.get(a), pos.get(b)), Math.max(pos.get(a), pos.get(b))]);
+    let count = 0;
+    for (let i = 0; i < lines.length; i++) {
+      for (let j = i + 1; j < lines.length; j++) {
+        const [a, b] = lines[i];
+        const inside = (x) => x > a && x < b;
+        if (inside(lines[j][0]) !== inside(lines[j][1])) count++;
+      }
+    }
+    return count;
+  };
+  // A chain p0–p1–…–p9 folded onto itself crosses 8 times; the sweep unrolls it.
+  const chain = ids.slice(1).map((id, i) => [ids[i], id]);
+  const folded = ['p0', 'p2', 'p4', 'p6', 'p8', 'p9', 'p7', 'p5', 'p3', 'p1'];
+  const unrolled = debtMapOrderNodes(folded, chain, angleOf, { radiusX: 400, radiusY: 200 });
+  assert(unrolled.length === n && new Set(unrolled).size === n, 'everyone is still on the ring exactly once');
+  assert(crossings(unrolled, chain) === 0, `a chain settles into a ring order with no crossing (got ${crossings(unrolled, chain)})`);
+
+  // Random graphs: never worse than the input, usually better.
+  let seed = 11;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  for (let round = 0; round < 25; round++) {
+    const pairs = [];
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) if (rnd() < 0.35) pairs.push([ids[i], ids[j]]);
+    const shuffled = ids.slice().sort(() => rnd() - 0.5);
+    const ordered = debtMapOrderNodes(shuffled, pairs, angleOf);
+    assert(crossings(ordered, pairs) <= crossings(shuffled, pairs), 'the sweep never adds crossings');
+  }
+  // Fewer than three people: nothing to optimise.
+  assert(debtMapOrderNodes(['a', 'b'], [['a', 'b']], angleOf).join() === 'a,b', 'two people keep their order');
+}
+
+// The run-cutter and the placer understand the cubic arcs exactly like the
+// old quadratic ones (same point / tangent maths, same name avoidance).
+export async function testDebtMapHelpersAcceptCubicArcs() {
+  const edge = { start: { x: 60, y: 250 }, control: { x: 220, y: 150 }, control2: { x: 600, y: 150 }, end: { x: 760, y: 250 }, label: '฿45,338.16' };
+  const cubic = (t) => {
+    const u = 1 - t;
+    return {
+      x: u * u * u * edge.start.x + 3 * u * u * t * edge.control.x + 3 * u * t * t * edge.control2.x + t * t * t * edge.end.x,
+      y: u * u * u * edge.start.y + 3 * u * u * t * edge.control.y + 3 * u * t * t * edge.control2.y + t * t * t * edge.end.y
+    };
+  };
+  const plain = debtMapEdgeRuns(edge, [], {});
+  assert(plain.length === 1 && plain[0].startsWith('M60.0,250.0') && plain[0].trim().endsWith('760.0,250.0'), 'a clear cubic is one run from payer to receiver');
+  const runs = debtMapEdgeRuns(edge, [{ left: 380, right: 442, top: 165, bottom: 190 }], { gap: 5 });
+  assert(runs.length === 2 && runs[0].startsWith('M60.0,250.0') && runs[1].trim().endsWith('760.0,250.0'), 'a cubic is cut around a name on both sides');
+  const points = runs.flatMap(run => run.slice(1).split('L').map(pair => pair.split(',').map(Number)));
+  for (const [x, y] of points) {
+    assert(x < 375 || x > 447 || y < 160 || y > 195, 'no drawn point sits on the name');
+  }
+  const [spot] = layoutDebtMapAmounts([edge], [], { width: 820, height: 500 });
+  assert(spot.kind === 'label', 'a cubic arc hosts its plate');
+  const onCurve = cubic(spot.t);
+  assert(Math.abs(onCurve.x - spot.x) < 1e-9 && Math.abs(onCurve.y - spot.y) < 1e-9, 'the plate is anchored on the cubic');
+  const angle = debtMapLabelAngle(edge, spot.t);
+  assert(Math.abs(angle - spot.angle) < 1e-9 && angle > -90 && angle <= 90, 'the plate is rotated with the cubic and stays upright');
+}
+
+// v48 — the app draws the fanned arcs, gives every line a wide invisible hover
+// stroke, and lights the matching list row up from the drawing.
+export function testDebtMapFanOutIsWiredIntoTheApp() {
+  const appSource = readFileSync(path.join(here, '../../src/js/app.js'), 'utf8');
+  const components = readFileSync(path.join(here, '../../src/css/components.css'), 'utf8');
+  const dimension = readFileSync(path.join(here, '../../src/css/dimension.css'), 'utf8');
+  assert(/debtMapEdgeGeometry\(/.test(appSource) && /debtMapOrderNodes\(/.test(appSource), 'arcs are routed and the ring ordered by utils/debtMap.js');
+  assert(!/ Q\$\{edge\.control\.x/.test(appSource), 'no quadratic arc is drawn by hand any more');
+  assert(/control2: edgeRows\[i\]\.control2/.test(appSource), 'the amount placer receives the cubic arcs');
+  assert(/class="debt-map-edge-hit"[^>]*pointer-events="stroke"/.test(appSource), 'every line carries a wide invisible hover stroke');
+  assert(/\.debt-map-edge:hover path:not\(\.debt-map-edge-hit\)/.test(components), 'hovering thickens the visible stroke, not the hit stroke');
+  assert(/\.debt-map-edge\.is-focus path:not\(\.debt-map-edge-hit\)/.test(dimension), 'focus thickens the visible stroke only');
+  assert(/row\.classList\.toggle\('is-focus'/.test(appSource) && /\.debt-tx-row\.is-focus\s*\{/.test(dimension), 'pointing at a line lights its row in the list up');
 }
 
 // v44 (owner: “ชื่อสมาชิกในแผนภาพ ไม่ควรโดนเส้นบัง”): a transfer line is lifted out

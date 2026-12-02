@@ -3088,6 +3088,41 @@ console.log('\n▶ v18.2 — สรุปการโอน / โหมดกร
   check(q('[data-debt-zoom-level]')?.textContent?.length > 0, 'debt map: the zoom level is announced');
   check(!q('.debt-zoom-modal') && !q('.debt-zoom-stage'), 'debt map: nothing opens over the page any more');
 
+  // v48 (owner 2 Dec 2026: “เมื่อมีธุรกรรมมากขึ้น และมีผู้จ่ายเงินมากขึ้นหรือรับเงินมากขึ้น
+  // ทำให้เส้นแสดงผลงงทับกัน และบางเส้นตัวเลขไม่แสดง”) — every arc is a routed cubic
+  // (utils/debtMap.js:debtMapEdgeGeometry): lines that share a person leave and
+  // arrive at distinct points of the avatar, every line carries a wide invisible
+  // hover stroke and its own number (plate, or at least a dot), and pointing at a
+  // line lights its row in the list up.
+  {
+    const arcs = qa('.debt-map-edge').map(edge => {
+      const m = /^M([-\d.]+),([-\d.]+) C([-\d.]+),([-\d.]+) ([-\d.]+),([-\d.]+) ([-\d.]+),([-\d.]+)$/.exec(edge.querySelector('.debt-map-edge-hit')?.getAttribute('d') || '');
+      const [from, to] = (edge.dataset.edge || '').split('→');
+      return { from, to, cubic: !!m, start: m ? { x: Number(m[1]), y: Number(m[2]) } : null, end: m ? { x: Number(m[7]), y: Number(m[8]) } : null };
+    });
+    check(arcs.length > 0 && arcs.every(a => a.cubic), `debt map: every line is a routed cubic arc (${arcs.length})`);
+    const fanIsSpread = (pickEnd, pickNode) => {
+      const byNode = new Map();
+      for (const arc of arcs) {
+        const key = pickNode(arc);
+        if (!byNode.has(key)) byNode.set(key, []);
+        byNode.get(key).push(pickEnd(arc));
+      }
+      return [...byNode.values()].every(points => points.every(Boolean)
+        && points.every((p, i) => points.slice(i + 1).every(other => Math.hypot(p.x - other.x, p.y - other.y) >= 6)));
+    };
+    check(fanIsSpread(a => a.start, a => a.from) && fanIsSpread(a => a.end, a => a.to),
+      'debt map: lines that share a payer or a receiver meet the avatar at distinct points (a fan, not a stack)');
+    check(qa('.debt-map-edge-hit').length === arcs.length, 'debt map: every line has a wide invisible stroke, so a thin line is easy to hover or tap');
+    check(qa('.debt-map-amount-label').length === arcs.length, 'debt map: every line carries its own number — a plate, or at least a dot');
+    const firstEdge = q('.debt-map-edge');
+    firstEdge?.dispatchEvent(new window.MouseEvent('pointerenter'));
+    check(!!q(`.debt-tx-row.is-focus[data-debt-step="${firstEdge?.dataset.step}"]`) && !!q('.debt-map-edge.is-focus') && !!q('.debt-map-edge.is-dimmed'),
+      'debt map: pointing at a line lights its row up and dims the other lines');
+    firstEdge?.dispatchEvent(new window.MouseEvent('pointerleave'));
+    check(!q('.debt-tx-row.is-focus') && !q('.debt-map-edge.is-dimmed'), 'debt map: leaving the line clears the highlight');
+  }
+
   {
     const { listTransfers } = await import(pathToFileURL(path.join(outDir, 'settlement/index.js')).href);
     fsdb.__deny('trips/t1/transfers');
