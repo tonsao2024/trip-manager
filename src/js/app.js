@@ -46,7 +46,7 @@ import { listMembers, createMember, updateMember, deleteMember, countMemberRefer
 import { dayjs, formatDate, formatTime, formatDuration, getTripDays, determineUpNextDay, parseDurationInput, thaiDate, thaiDateRange } from './utils/date.js';
 import { expensesInThb, convertCurrency, formatCurrency, formatCurrencyHtml, formatAmount, parseCurrencyInput, moneyHtml, thbPlusLabelHtml, origTextChipHtml, getCurrencyDecimals, toMinor, fromMinor, calculateNetTotal, toThbMinor, resolveTripThbRate, rememberThbRate, distributeBudgetEqually, tripCurrencyList } from './utils/currency.js';
 import { calculateSettlement, buildSettlementStatements, transactionSources, cardSummary, pendingPayerExpenses, groupTransfersByPayer } from './utils/settlement.js';
-import { debtMapColor, debtMapCanvas, debtMapNodeAngles, layoutDebtMapAmounts, completeDebtMapAmounts, debtMapEdgeRuns } from './utils/debtMap.js';
+import { debtMapColor, debtMapCanvas, debtMapNodeAngles, debtMapOrderNodes, debtMapEdgeGeometry, layoutDebtMapAmounts, completeDebtMapAmounts, debtMapEdgeRuns } from './utils/debtMap.js';
 import { splitCustom, splitEqual, participantsOf, averagePerPerson, scaleToTotal } from './utils/split.js';
 import { escapeHtml, sanitizeUrl } from './utils/sanitize.js';
 import { APP_VERSION, APP_VERSION_LABEL, APP_UPDATED_ISO, APP_NAME, APP_AUTHOR, APP_NAME_BY, appUpdatedLabel, appUpdatedShort, copyrightNote } from './utils/buildInfo.js';
@@ -10955,19 +10955,14 @@ async function renderSettlement(params) {
     /* ---- who is on the map, how much each side moves ---------------------- */
     const send = new Map();   // id -> total sent
     const recv = new Map();   // id -> total received
-    const partners = new Map();
     txns.forEach(tx => {
       send.set(tx.from, (send.get(tx.from) || 0) + (tx.amountMinor || 0));
       recv.set(tx.to, (recv.get(tx.to) || 0) + (tx.amountMinor || 0));
-      for (const [a, b] of [[tx.from, tx.to], [tx.to, tx.from]]) {
-        if (!partners.has(a)) partners.set(a, new Set());
-        partners.get(a).add(b);
-      }
     });
     const ids = [...new Set([...send.keys(), ...recv.keys()])];
     ids.sort((a, b) => (Math.abs((recv.get(b) || 0) - (send.get(b) || 0)) - Math.abs((recv.get(a) || 0) - (send.get(a) || 0))));
 
-    /* ---- layout: one ellipse, barycentre ordering to shorten the lines ---- */
+    /* ---- layout: one ellipse, ordered for the fewest crossing lines ------- */
     const vw = (typeof window !== 'undefined' && window.innerWidth) || 1024;
     const compact = vw < 1024;
     // v45: the sheet is bounded (utils/debtMap.js) — a sheet wider than the card
@@ -10986,20 +10981,10 @@ async function renderSettlement(params) {
     const labelAbove = (pt) => Math.sin(pt.ang) < -0.4;
     const nodeAngles = debtMapNodeAngles(n, radiusX, radiusY);
     const angleOf = (i) => nodeAngles[i];
-    let order = ids.slice();
-    if (n > 2) {
-      const idxOf = new Map(order.map((id, i) => [id, i]));
-      const bary = order.map((id) => {
-        const ps = [...(partners.get(id) || [])].filter(p => idxOf.has(p));
-        if (!ps.length) return idxOf.get(id);
-        let sx = 0, sy = 0;
-        ps.forEach(p => { sx += Math.cos(angleOf(idxOf.get(p))); sy += Math.sin(angleOf(idxOf.get(p))); });
-        let ang = Math.atan2(sy, sx) + Math.PI / 2;
-        if (ang < 0) ang += 2 * Math.PI;
-        return (ang / (2 * Math.PI)) * n;
-      });
-      order = order.map((id, i) => ({ id, key: bary[i] })).sort((a, b) => a.key - b.key).map(o => o.id);
-    }
+    // v48: barycentre sweeps pick the ring order with the fewest crossing lines
+    // (utils/debtMap.js:debtMapOrderNodes) — never worse than the net-balance
+    // order the ids already carry.
+    const order = debtMapOrderNodes(ids, txns.map(tx => [tx.from, tx.to]), angleOf, { radiusX, radiusY });
     const posOf = new Map();
     order.forEach((id, i) => {
       const ang = angleOf(i);
@@ -11027,10 +11012,17 @@ async function renderSettlement(params) {
     });
 
     /**
-     * Every transfer = one arc bent towards the middle of the circle. Amounts are
+     * Every transfer = one arc bowed towards the middle of the ring. Amounts are
      * printed ON that arc, rotated with the line and never on a person's name
      * (utils/debtMap.js owns the collision rules). A dense map falls back to a
      * larger canvas so the full amount stays on its own line.
+     *
+     * v48 (owner: “เส้นแสดงผลงงทับกัน”): the arcs are routed by
+     * utils/debtMap.js:debtMapEdgeGeometry — each person fans the arcs it takes
+     * part in out over distinct departure angles, and every arc is a cubic that
+     * leaves and arrives along those angles. Lines that share a payer or a
+     * receiver therefore never run on top of each other, and the arrowheads no
+     * longer pile up on one spot of the receiver's avatar.
      */
     const edgeRows = sortedTx.map((tx, i) => {
       const p1 = posOf.get(tx.from), p2 = posOf.get(tx.to);
@@ -11040,28 +11032,35 @@ async function renderSettlement(params) {
       const color = nodeColors.get(tx.to) || debtMapColor(i);
       const markerId = `debt-arrow-${i}`;
       markerDefs.push(`<marker id="${markerId}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="${escapeHtml(color)}"/></marker>`);
-      // Pull the arc off the node edges so the arrowhead never sits on an avatar.
-      const dx = p2.x - p1.x, dy = p2.y - p1.y;
-      const len = Math.hypot(dx, dy) || 1;
-      const ux = dx / len, uy = dy / len;
-      const start = { x: p1.x + ux * (nodeR + 6), y: p1.y + uy * (nodeR + 6) };
-      const end = { x: p2.x - ux * (nodeR + 9), y: p2.y - uy * (nodeR + 9) };
-      // Bend towards the centre: the further the pair, the gentler the bend.
-      const bend = Math.min(64, Math.max(18, len * 0.18));
-      const control = {
-        x: (start.x + end.x) / 2 - uy * bend,
-        y: (start.y + end.y) / 2 + ux * bend
-      };
-      return { tx, index: i, payer, receiver, color, markerId, start, control, end, arc: len, label: money(tx.amountMinor) };
+      return { tx, index: i, payer, receiver, color, markerId, p1, p2, label: money(tx.amountMinor) };
     }).filter(Boolean);
+    const geometry = debtMapEdgeGeometry(
+      edgeRows.map(edge => ({ p1: edge.p1, p2: edge.p2 })),
+      {
+        centre: { x: cx, y: cy },
+        nodeRadius: nodeR,
+        bend: 16,
+        // Phones have less room per person, so the fan is a little tighter there.
+        minGap: compact ? 20 : 24,
+        reach: compact ? 26 : 28
+      }
+    );
+    edgeRows.forEach((edge, i) => {
+      const g = geometry[i];
+      if (!g) return;
+      edge.start = g.start;
+      edge.control = g.control;
+      edge.control2 = g.control2;
+      edge.end = g.end;
+      edge.d = g.d;
+      edge.arc = g.arc;
+    });
 
     // Short lines make room first: a long arc can host its label almost anywhere,
     // a short one has only a few free spots.
+    const byArc = edgeRows.map((edge, i) => i).sort((a, b) => edgeRows[a].arc - edgeRows[b].arc);
     const placements = layoutDebtMapAmounts(
-      edgeRows
-        .map((edge, i) => ({ i, edge }))
-        .sort((a, b) => a.edge.arc - b.edge.arc)
-        .map(({ edge }) => ({ start: edge.start, control: edge.control, end: edge.end, label: edge.label })),
+      byArc.map(i => ({ start: edgeRows[i].start, control: edgeRows[i].control, control2: edgeRows[i].control2, end: edgeRows[i].end, label: edgeRows[i].label })),
       [...nodeBoxes, ...nodeTextBoxes],
       {
         width: graphWidth,
@@ -11075,11 +11074,8 @@ async function renderSettlement(params) {
         amountOnly: false
       }
     );
-    const placementByIndex = new Map(
-      edgeRows.map((edge, i) => [i, edge]).sort((a, b) => a[1].arc - b[1].arc).map(([i], k) => [i, placements[k]])
-    );
-    const orderedPlacements = edgeRows.map((edge, i) => placementByIndex.get(i) || { kind: 'none' });
-    // Try the normal sheet growth before using nearby source callouts.
+    const orderedPlacements = edgeRows.map((_, i) => placements[byArc.indexOf(i)] || { kind: 'none' });
+    // Try normal sheet growth before using nearby source callouts.
     if (orderedPlacements.some(position => position.kind !== 'label') && sheet.canGrow) {
       return debtMapHtml(layoutAttempt + 1, { detailed });
     }
@@ -11098,7 +11094,7 @@ async function renderSettlement(params) {
       // v44: the arc is drawn in the runs that stay clear of every member name
       // (utils/debtMap.js owns the rule) — a line may no longer cross a label.
       const runs = debtMapEdgeRuns(edge, nodeTextBoxes, { gap: compact ? 4 : 5, samples: 96 });
-      const d = `M${edge.start.x.toFixed(1)},${edge.start.y.toFixed(1)} Q${edge.control.x.toFixed(1)},${edge.control.y.toFixed(1)} ${edge.end.x.toFixed(1)},${edge.end.y.toFixed(1)}`;
+      const d = edge.d || `M${edge.start.x.toFixed(1)},${edge.start.y.toFixed(1)} C${edge.control.x.toFixed(1)},${edge.control.y.toFixed(1)} ${edge.control2.x.toFixed(1)},${edge.control2.y.toFixed(1)} ${edge.end.x.toFixed(1)},${edge.end.y.toFixed(1)}`;
       if (placement.leader) {
         edgesHtml += `<path d="M${placement.leader.x.toFixed(1)},${placement.leader.y.toFixed(1)} L${placement.x.toFixed(1)},${placement.y.toFixed(1)}" fill="none" stroke="${escapeHtml(color)}" stroke-width="1.2" stroke-dasharray="3 3" pointer-events="none"/>`;
       }
@@ -11116,10 +11112,13 @@ async function renderSettlement(params) {
              </g>`
           : '';
       labelsHtml += onLine;
+      // v48: a wide invisible stroke rides on top of the arc so a thin line is
+      // easy to hover / tap — hovering lights this transfer up and dims the rest.
       edgesHtml += `
         <g class="debt-map-edge" data-edge="${escapeHtml(tx.from)}→${escapeHtml(tx.to)}" data-step="${edge.index + 1}" data-color="${escapeHtml(color)}" ${placement.kind === 'label' ? '' : 'data-offgraph="true"'}>
           <title>${escapeHtml(payer.displayName || '')} ${th('จ่ายให้', 'pays')} ${escapeHtml(receiver.displayName || '')}: ${escapeHtml(edge.label)}</title>
           ${(runs.length ? runs : [d]).map((run, runIndex, all) => `<path d="${run}" fill="none" stroke="${escapeHtml(color)}" stroke-width="2.6" stroke-opacity=".85" stroke-linecap="round"${runIndex === all.length - 1 ? ` marker-end="url(#${markerId})"` : ''}/>`).join('')}
+          <path class="debt-map-edge-hit" d="${d}" fill="none" stroke="transparent" stroke-width="16" pointer-events="stroke"/>
         </g>`;
     });
 
@@ -11475,6 +11474,7 @@ async function renderSettlement(params) {
     // its own line and amount and dims the rest, so the eye never has to trace
     // twenty crossing arcs to find the one it asked about.
     const mapSvg = content.querySelector('.debt-map-container svg');
+    let pinnedStep = 0;
     const focusStep = (step) => {
       if (!mapSvg) return;
       mapSvg.querySelectorAll('.debt-map-edge, .debt-map-amount-label').forEach(node => {
@@ -11482,15 +11482,35 @@ async function renderSettlement(params) {
         node.classList.toggle('is-focus', Boolean(step) && own === step);
         node.classList.toggle('is-dimmed', Boolean(step) && own !== step);
       });
+      content.querySelectorAll('.debt-tx-row').forEach(row => {
+        row.classList.toggle('is-focus', Boolean(step) && Number(row.dataset.debtStep || 0) === step);
+      });
     };
     content.querySelectorAll('.debt-tx-row').forEach(row => {
       const step = Number(row.dataset.debtStep || 0);
       if (!step) return;
       row.addEventListener('pointerenter', () => focusStep(step));
-      row.addEventListener('pointerleave', () => focusStep(0));
+      row.addEventListener('pointerleave', () => focusStep(pinnedStep));
       row.addEventListener('focusin', () => focusStep(step));
-      row.addEventListener('focusout', () => focusStep(0));
+      row.addEventListener('focusout', () => focusStep(pinnedStep));
     });
+    // v48: the same from the drawing itself — point at a line (or its amount) and
+    // the rest fade, its row in the list lights up, and the browser's own tooltip
+    // names payer → receiver → amount. A tap pins / unpins the highlight, which
+    // is how a phone reads a crossing.
+    if (mapSvg) {
+      mapSvg.querySelectorAll('.debt-map-edge, .debt-map-amount-label').forEach(node => {
+        const step = Number(node.dataset.step || node.dataset.pill || 0);
+        if (!step) return;
+        node.addEventListener('pointerenter', (e) => { if (e.pointerType !== 'touch') focusStep(step); });
+        node.addEventListener('pointerleave', (e) => { if (e.pointerType !== 'touch') focusStep(pinnedStep); });
+        node.addEventListener('click', (e) => {
+          e.stopPropagation();
+          pinnedStep = pinnedStep === step ? 0 : step;
+          focusStep(pinnedStep);
+        });
+      });
+    }
   }
 
   function renderView() {
