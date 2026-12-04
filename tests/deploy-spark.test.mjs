@@ -56,7 +56,7 @@ test('Pages uploads only browser assets and never needs a sender credential/URL'
 
 test('Actions sender is explicitly opt-in, scheduled, secret-only and non-overlapping', () => {
   const sender = read('.github/workflows/send-push.yml');
-  assert.match(sender, /cron: '7,37 \* \* \* \*'/);
+  assert.match(sender, /cron: '7 0,12 \* \* \*'/);
   assert.match(sender, /if: vars\.PUSH_ACTIONS_ENABLED == 'true'/);
   assert.match(sender, /cancel-in-progress: false/);
   assert.match(sender, /FIREBASE_PUSH_SERVICE_ACCOUNT: \$\{\{ secrets\.FIREBASE_PUSH_SERVICE_ACCOUNT \}\}/);

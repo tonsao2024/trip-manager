@@ -155,7 +155,7 @@ browser bundle is live. Do not deploy production changes from this guide as part
 ## Notifications and Spark
 
 The in-app notification feed and the delayed Web Push sender remain Firestore + GitHub Actions flows;
-they do not depend on Cloud Functions. Push is best-effort and normally runs every 30 minutes. See
+they do not depend on Cloud Functions. Push is best-effort and normally runs twice a day. See
 [PUSH-ACTIONS.md](PUSH-ACTIONS.md) for the VAPID key, sender secret, and enable flag.
 
 ## Verify locally

@@ -222,13 +222,20 @@ html[data-depth="flat"] :is(.card-hover:hover, .place-card:hover) { box-shadow: 
 .debt-map-tools .btn { flex: 1 1 0; min-width: 0; }
 .debt-map-dot-note { display: flex; align-items: flex-start; gap: 6px; }
 .debt-map-dot-note svg { flex: 0 0 auto; margin-top: 2px; }
-/* Reading a dense map: the row under the cursor lights up its own line + amount. */
+/* Reading a dense map: the row under the cursor lights up its own line + amount
+   (v48: and the other way round — pointing at a line lights up its row). */
 .debt-map-edge, .debt-map-amount-label { transition: opacity .14s var(--ease); }
 .debt-map-edge.is-dimmed, .debt-map-amount-label.is-dimmed { opacity: .16; }
-.debt-map-edge.is-focus path { stroke-opacity: 1; stroke-width: 3.4; }
+.debt-map-edge.is-focus path:not(.debt-map-edge-hit) { stroke-opacity: 1; stroke-width: 3.4; }
 .debt-map-amount-label.is-focus rect { stroke-opacity: 1; stroke-width: 1.8; }
+.debt-map-amount-label { cursor: pointer; }
+.debt-tx-row { transition: background .14s var(--ease), box-shadow .14s var(--ease); }
+.debt-tx-row.is-focus {
+  background: var(--primary-lighter);
+  box-shadow: inset 0 0 0 1.5px var(--debt-edge-color, var(--primary-strong));
+}
 @media (prefers-reduced-motion: reduce) {
-  .debt-map-edge, .debt-map-amount-label { transition: none; }
+  .debt-map-edge, .debt-map-amount-label, .debt-tx-row { transition: none; }
 }
 
 /* v46: `.debt-zoom-modal` / `.debt-zoom-*` (the v45 full-screen sheet) are gone

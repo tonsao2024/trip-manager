@@ -1,7 +1,7 @@
 // Web Push (Firebase Cloud Messaging) for the Trip Manager PWA-less app.
 //
 // FCM delivers messages queued in Firestore by publishNotification. A trusted
-// GitHub Actions schedule sends them in batches, normally every 30 minutes.
+// GitHub Actions schedule sends them in batches, normally twice a day.
 // No Cloud Functions, Cloudflare URL or server credential is needed in the web
 // app. Configure the Actions sender separately: docs/PUSH-ACTIONS.md.
 import { app, resolvedFirebaseConfig } from '../firebase.js';

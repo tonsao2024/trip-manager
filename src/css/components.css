@@ -2676,7 +2676,10 @@ button.idea-pin-line:hover, button.idea-near-line:hover { background: var(--surf
   paint-order: stroke fill;
   stroke-linejoin: round;
 }
-.debt-map-edge:hover path { stroke-opacity: 1; stroke-width: 3.2; }
+.debt-map-edge { cursor: pointer; }
+/* v48 — the thin line is hoverable thanks to a wide transparent stroke riding
+   on it (.debt-map-edge-hit); that stroke must not be thickened/restyled. */
+.debt-map-edge:hover path:not(.debt-map-edge-hit) { stroke-opacity: 1; stroke-width: 3.2; }
 
 /* ---- Settings: compact switch rows (map labels etc.) ---- */
 .settings-toggle-row {
