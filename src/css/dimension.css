@@ -136,6 +136,7 @@ html[data-depth="flat"] :is(.card-hover:hover, .place-card:hover) { box-shadow: 
    handle it ourselves) while still allowing a one-finger page scroll — a map
    must never trap the reader on the card. */
 .debt-map-viewport {
+  box-sizing: border-box;
   position: relative;
   width: 100%;
   max-width: 100%;
@@ -149,6 +150,8 @@ html[data-depth="flat"] :is(.card-hover:hover, .place-card:hover) { box-shadow: 
   touch-action: pan-x pan-y;
   scrollbar-width: thin;
 }
+/* Fit really contains the whole SVG; only an intentional zoom can pan. */
+.debt-map-viewport.is-fitted { overflow: hidden; cursor: default; }
 .debt-map-viewport.is-grabbing { cursor: grabbing; }
 .debt-map-viewport.is-zoomed { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary-raw) 30%, var(--border)); }
 .debt-map-viewport:focus-visible { outline: 2px solid var(--primary-raw); outline-offset: 2px; }

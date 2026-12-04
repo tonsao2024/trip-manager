@@ -787,7 +787,7 @@ select.input { border-radius: var(--radius); }
 
 /* v28+ debt map: distinct transfer hues and collision-checked amount tags. */
 .debt-map-card { overflow: hidden; }
-.debt-map-container { overflow-x: auto !important; overscroll-behavior-inline: contain; }
+.debt-map-container { overflow: hidden !important; overscroll-behavior-inline: contain; }
 /* v46: the drawing is sized by the in-page zoom controller (app.js:
    bindDebtMapZoom), which sets `width`/`height` on the <svg> itself — so no
    `min-width: 540px` here any more. That rule was what forced every phone to

@@ -1,3 +1,4 @@
+import { isDocUsed, filterDocsByUsage, docUsagePatch } from './utils/docUsage.js';
 import { bindMoneyInputs } from './utils/moneyInput.js';
 import { normalizeCoverPosition, dragCoverPosition, coverCropStyle, coverCropAxes } from './utils/coverPosition.js';
 import { DASHBOARD_WIDGETS, DASHBOARD_WIDGET_KEYS, normalizeWidgetOrder, normalizeHiddenWidgets } from './dashboard/widgets.js?v=2';
@@ -11187,7 +11188,7 @@ async function renderSettlement(params) {
        there is no full-screen sheet any more. The map is ONE SVG in a pan/zoom
        viewport on the page itself, sized by `zoom` (a CSS pixel width in the
        viewport's own coordinate space) — or by `fit`, which means “scale the whole
-       drawing to the viewport's width”, i.e. the default on every device. */
+       drawing inside the viewport's width AND height”, the default on every device. */
     const drawingHtml = `
         <div class="debt-map-container">
           <div class="debt-map-viewport" data-debt-zoom-viewport tabindex="0" role="group"
@@ -11282,20 +11283,35 @@ async function renderSettlement(params) {
     let px = naturalW;
     let fitted = true;
 
-    // The width the whole drawing must fit into — the viewport, minus the frame's
-    // own padding, and never the page's (the card clips it).
-    const viewportWidth = () => Math.max(240, Math.floor(viewport.clientWidth || 320));
-    const fitPx = () => Math.min(naturalW, Math.max(240, viewportWidth() - 4));
+    // Fit the CONTENT box in both dimensions, including frame padding/borders.
+    // No minimum drawing width: even a narrow phone must show the whole map.
+    const frame = () => {
+      const css = getComputedStyle(viewport);
+      const value = name => parseFloat(css[name]) || 0;
+      return {
+        x: value('paddingLeft') + value('paddingRight'),
+        y: value('paddingTop') + value('paddingBottom'),
+        borderY: value('borderTopWidth') + value('borderBottomWidth')
+      };
+    };
+    const heightBudget = () => Math.max(1, Math.floor(window.innerHeight * 0.8));
+    const fitPx = () => {
+      const inset = frame();
+      const measuredWidth = viewport.clientWidth || viewport.parentElement?.clientWidth || window.innerWidth || 320;
+      const availableW = Math.max(1, measuredWidth - inset.x - 1);
+      const availableH = Math.max(1, heightBudget() - inset.y - inset.borderY - 1);
+      return Math.max(1, Math.floor(Math.min(naturalW, availableW, availableH * naturalW / naturalH)));
+    };
 
     const paint = () => {
-      const width = Math.round(px);
+      const width = Math.floor(px);
+      const height = Math.floor(width * (naturalH / naturalW));
       stage.style.width = `${width}px`;
+      stage.style.height = `${height}px`;
       svg.style.width = `${width}px`;
-      svg.style.height = `${Math.round(width * (naturalH / naturalW))}px`;
-      // The map is never taller than a comfortable card: a zoomed drawing pans,
-      // it does not push the settlement rows three screens down.
-      const fitHeight = Math.round(fitPx() * (naturalH / naturalW));
-      viewport.style.maxHeight = `${Math.min(Math.round(fitHeight * 1.5), Math.round(window.innerHeight * 0.8))}px`;
+      svg.style.height = `${height}px`;
+      viewport.style.maxHeight = `${heightBudget()}px`;
+      viewport.classList.toggle('is-fitted', fitted);
       const ratio = fitPx() ? width / fitPx() : 1;
       const pct = Math.round(ratio * 100);
       if (level) level.textContent = Math.abs(pct - 100) <= 2 ? th('พอดีจอ', 'Fit') : `${pct}%`;
@@ -11314,7 +11330,7 @@ async function renderSettlement(params) {
      * reader pressing + expects (the thing they are looking at gets bigger).
      */
     const setPx = (next, anchor) => {
-      const limitLow = Math.max(240, fitPx() * MIN);
+      const limitLow = Math.max(1, fitPx() * MIN);
       const limitHigh = Math.max(limitLow, fitPx() * MAX);
       const clamped = Math.max(limitLow, Math.min(limitHigh, next));
       const focusX = anchor?.x ?? viewport.clientWidth / 2;
@@ -11415,9 +11431,17 @@ async function renderSettlement(params) {
       else { px = Math.min(px, fitPx() * MAX); paint(); }
     };
     window.addEventListener('resize', onResize);
+    // The card may change width without a window resize (sidebar/layout changes).
+    let lastWidth = viewport.clientWidth;
+    const sizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+      if (viewport.clientWidth === lastWidth) return;
+      lastWidth = viewport.clientWidth;
+      onResize();
+    });
+    sizeObserver?.observe(viewport);
     // The card re-renders on every settlement refresh; drop the listener with it.
     const observer = new MutationObserver(() => {
-      if (!document.body.contains(viewport)) { window.removeEventListener('resize', onResize); observer.disconnect(); }
+      if (!document.body.contains(viewport)) { window.removeEventListener('resize', onResize); sizeObserver?.disconnect(); observer.disconnect(); }
     });
     observer.observe(content, { childList: true, subtree: false });
   }
@@ -13072,6 +13096,10 @@ async function renderDocuments(params) {
           subtitle: th('พาสปอร์ต ตั๋ว โรงแรม ประกัน — แยกได้ว่าเอกสารเป็นของใคร','Passports, tickets, hotel and insurance — sorted by owner') })}
         <button id="add-doc-btn" class="btn btn-primary btn-sm">${icon('plus', 'w-4 h-4')} ${th('เพิ่มเอกสาร','Add document')}</button>
       </div>
+      <div class="chip-row mb-3" id="doc-usage-filters" role="group" aria-label="${th('สถานะการใช้เอกสาร','Document usage status')}">
+        <button type="button" class="chip chip-active" data-usage="unused" aria-pressed="true">${icon('file-text', 'w-3.5 h-3.5')} ${th('ยังไม่ได้ใช้','Unused')} <span data-usage-count="unused">0</span></button>
+        <button type="button" class="chip" data-usage="used" aria-pressed="false">${icon('history', 'w-3.5 h-3.5')} ${th('ประวัติ · ใช้แล้ว','History · Used')} <span data-usage-count="used">0</span></button>
+      </div>
       <div class="chip-row mb-2" id="doc-filters">
         ${DOC_CATS.map(c => `<button class="chip ${c.id === 'all' ? 'chip-active' : ''}" data-cat="${c.id}">${icon(c.icon, 'w-3.5 h-3.5')} ${lang==='th'?c.th:c.en}</button>`).join('')}
       </div>
@@ -13087,6 +13115,7 @@ async function renderDocuments(params) {
 
   let selectedCat = 'all';
   let selectedOwner = OWNER_ALL;
+  let selectedUsage = 'unused';
   let docs = [];
   const mine = myMemberIds(members, currentUser?.uid);
 
@@ -13094,6 +13123,11 @@ async function renderDocuments(params) {
     selectedCat = btn.dataset.cat;
     document.querySelectorAll('#doc-filters .chip').forEach(c => c.classList.remove('chip-active'));
     btn.classList.add('chip-active');
+    renderDocs();
+  }));
+
+  document.querySelectorAll('#doc-usage-filters [data-usage]').forEach(btn => btn.addEventListener('click', () => {
+    selectedUsage = btn.dataset.usage;
     renderDocs();
   }));
 
@@ -13110,7 +13144,7 @@ async function renderDocuments(params) {
   function renderOwnerFilters() {
     const row = document.getElementById('doc-owner-filters');
     if (!row) return;
-    const filters = docOwnerFilters(members, docs, { mine, lang });
+    const filters = docOwnerFilters(members, filterDocsByUsage(docs, selectedUsage), { mine, lang });
     // Keep a filter that no longer exists (the last document of that owner was
     // deleted) from emptying the page mysteriously.
     if (!filters.some(f => f.id === selectedOwner)) selectedOwner = OWNER_ALL;
@@ -13159,7 +13193,14 @@ async function renderDocuments(params) {
     const list = document.getElementById('docs-list');
     if (!list) return;
     renderOwnerFilters();
-    const byCat = selectedCat === 'all' ? docs : docs.filter(d => d.category === selectedCat);
+    document.querySelectorAll('#doc-usage-filters [data-usage]').forEach(btn => {
+      const active = btn.dataset.usage === selectedUsage;
+      btn.classList.toggle('chip-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+      btn.querySelector('[data-usage-count]').textContent = String(filterDocsByUsage(docs, btn.dataset.usage).length);
+    });
+    const available = filterDocsByUsage(docs, selectedUsage);
+    const byCat = selectedCat === 'all' ? available : available.filter(d => d.category === selectedCat);
     const filtered = byCat.filter(d => docMatchesOwner(d, selectedOwner, mine));
     const ownerName = selectedOwner === OWNER_MINE
       ? th('ของฉัน', 'mine')
@@ -13171,10 +13212,10 @@ async function renderDocuments(params) {
         icon: selectedCat === 'all' ? 'folder' : (DOC_ICONS[selectedCat] || 'file-text'),
         title: filteredOut
           ? th(`ไม่มีเอกสารของ ${ownerName || 'ทุกคน'} ในหมวดนี้`, `No documents for ${ownerName || 'anyone'} in this category`)
-          : th('ยังไม่มีเอกสาร','No documents'),
+          : selectedUsage === 'used' ? th('ยังไม่มีประวัติเอกสารที่ใช้แล้ว','No used documents yet') : th('ไม่มีเอกสารที่ยังไม่ได้ใช้','No unused documents'),
         desc: filteredOut
           ? th('ลองเลือกเจ้าของคนอื่น หรือกด “ทุกคน” เพื่อดูทั้งหมด','Pick another owner, or tap “Everyone” to see them all')
-          : th('เพิ่มพาสปอร์ต ตั๋ว โรงแรม หรือประกันไว้ที่นี่','Add passports, tickets, hotel or insurance docs here'),
+          : selectedUsage === 'used' ? th('เอกสารที่ทำเครื่องหมายว่าใช้แล้วจะแสดงที่นี่ และเปลี่ยนกลับได้ตลอด','Documents marked used appear here and can be restored anytime') : th('เพิ่มเอกสารใหม่ หรือดูเอกสารที่ใช้แล้วได้ในประวัติ','Add a document, or view used documents in History'),
         actionHtml: filteredOut
           ? `<button id="empty-owner-reset" class="btn btn-secondary btn-sm mt-2">${icon('users', 'w-4 h-4')} ${th('ดูของทุกคน','Show everyone')}</button>`
           : `<button id="empty-add-doc" class="btn btn-secondary btn-sm mt-2">${icon('plus', 'w-4 h-4')} ${th('เพิ่มเอกสาร','Add document')}</button>`
@@ -13204,6 +13245,10 @@ async function renderDocuments(params) {
               </div>
             </div>
             ${ownersHtml(doc)}
+            <div class="flex flex-wrap items-center gap-2 mt-2">
+              <span class="badge ${isDocUsed(doc) ? 'badge-completed' : 'badge-planned'} text-xs">${isDocUsed(doc) ? th('ใช้แล้ว','Used') : th('ยังไม่ได้ใช้','Unused')}</span>
+              <button type="button" class="btn btn-secondary btn-sm" data-act="usage" data-id="${escapeHtml(doc.id)}">${icon(isDocUsed(doc) ? 'rotate-ccw' : 'check', 'w-3.5 h-3.5')} ${isDocUsed(doc) ? th('เปลี่ยนเป็นยังไม่ได้ใช้','Mark unused') : th('ทำเครื่องหมายว่าใช้แล้ว','Mark used')}</button>
+            </div>
             ${doc.date ? `<p class="meta-line mt-1">${icon('calendar', 'w-3 h-3')} ${escapeHtml(doc.date)}</p>` : ''}
             ${doc.description ? `<p class="text-xs mt-1 text-[var(--text-secondary)]">${escapeHtml(doc.description)}</p>` : ''}
             ${sanitizeUrl(doc.fileUrl) ? `<a href="${escapeHtml(sanitizeUrl(doc.fileUrl))}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-xs font-semibold mt-2" style="color: var(--primary-strong);">${icon('external-link', 'w-3.5 h-3.5')} ${th('เปิดไฟล์','Open file')}</a>` : ''}
@@ -13217,6 +13262,7 @@ async function renderDocuments(params) {
       const doc = docs.find(d => d.id === btn.dataset.id);
       if (!doc) return;
       if (btn.dataset.act === 'edit') openDocForm(doc);
+      else if (btn.dataset.act === 'usage') await changeDocUsage(doc, btn);
       else await removeDoc(doc);
     }));
     queueIcons();
@@ -13241,6 +13287,22 @@ async function renderDocuments(params) {
       bind('docs-retry', 'click', loadDocs);
       queueIcons();
     }
+  }
+
+  async function changeDocUsage(doc, button) {
+    button.disabled = true;
+    try {
+      const { updateDoc, doc: fsDoc, serverTimestamp } = await import('https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js');
+      const status = isDocUsed(doc) ? 'unused' : 'used';
+      const patch = docUsagePatch(status, serverTimestamp(), currentUser.uid);
+      await updateDoc(fsDoc(db, `trips/${tripId}/documents/${doc.id}`), patch);
+      Object.assign(doc, patch);
+      if (isStale(token)) return;
+      renderDocs();
+      toast.success(status === 'used' ? th('ย้ายไปประวัติเอกสารที่ใช้แล้ว','Moved to used document history') : th('ย้ายกลับไปรายการที่ยังไม่ได้ใช้','Restored to unused documents'));
+    } catch (e) {
+      toast.error(e.message || String(e));
+    } finally { button.disabled = false; }
   }
 
   async function removeDoc(doc) {
@@ -13283,6 +13345,13 @@ async function renderDocuments(params) {
               <select id="doc-cat" class="input">${DOC_CATS.filter(c => c.id !== 'all').map(c => `<option value="${c.id}" ${(d.category || 'other') === c.id ? 'selected' : ''}>${lang==='th'?c.th:c.en}</option>`).join('')}</select>
             </div>
             <div class="input-group"><label class="input-label">${th('วันที่ (ใช้ถึง/หมดอายุ)','Date')}</label><input id="doc-date" class="input" type="date" value="${escapeHtml(d.date || '')}"></div>
+          </div>
+          <div class="input-group"><label class="input-label" for="doc-usage">${th('สถานะการใช้เอกสาร','Usage status')}</label>
+            <select id="doc-usage" class="input">
+              <option value="unused" ${!isDocUsed(d) ? 'selected' : ''}>${th('ยังไม่ได้ใช้','Unused')}</option>
+              <option value="used" ${isDocUsed(d) ? 'selected' : ''}>${th('ใช้แล้ว (เก็บในประวัติ)','Used (keep in history)')}</option>
+            </select>
+            <p class="input-hint">${th('สถานะนี้ใช้ร่วมกันทั้งทริป เอกสารที่ใช้แล้วจะซ่อนจากรายการหลัก แต่เปิดดูและเปลี่ยนกลับได้ในประวัติ','This status is shared across the trip. Used documents are hidden from the main list, but remain available in History and can be restored.')}</p>
           </div>
           <!-- v47 เจ้าของเอกสาร: pick one, pick several (= shared), or none. -->
           <div class="input-group">
@@ -13395,6 +13464,10 @@ async function renderDocuments(params) {
           ownerId: normalizeOwnerIds([...picked])[0] || '',
           updatedAt: serverTimestamp()
         };
+        const usageStatus = form.querySelector('#doc-usage').value;
+        if (!isEdit || isDocUsed(d) !== (usageStatus === 'used')) {
+          Object.assign(payload, docUsagePatch(usageStatus, serverTimestamp(), currentUser.uid));
+        }
         if (!payload.title) throw new Error(th('กรุณากรอกชื่อเอกสาร','Title is required'));
         if (isEdit) await updateDoc(fsDoc(db, `trips/${tripId}/documents/${d.id}`), { ...payload, updatedBy: currentUser.uid });
         else await addDoc(collection(db, `trips/${tripId}/documents`), { ...payload, createdBy: currentUser.uid, createdAt: serverTimestamp() });
