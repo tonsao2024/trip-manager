@@ -529,6 +529,28 @@ await waitFor(() => [...fsdb.__store.values()].some(d => d?.title === 'ใบจ
 const sharedSaved = [...fsdb.__store.values()].find(d => d?.title === 'ใบจองรถเช่า');
 check(JSON.stringify(sharedSaved?.ownerIds) === JSON.stringify(['u1', 'u2']), `documents: both owners are stored (${JSON.stringify(sharedSaved?.ownerIds)})`);
 
+console.log('\n▶ documents: usage status and history');
+await goto('#/trip/t1/documents');
+await waitFor(() => q('[data-act="usage"]'), { label: 'document status action' });
+check(q('[data-usage="unused"]').getAttribute('aria-pressed') === 'true', 'documents: unused list is default');
+const usageCard = q('.card[data-doc]');
+const usageId = usageCard.dataset.doc;
+const usagePath = `trips/t1/documents/${usageId}`;
+const usageTitle = usageCard.querySelector('h3').textContent;
+await click(`[data-doc="${usageId}"] [data-act="usage"]`);
+await waitFor(() => fsdb.__store.get(usagePath)?.usageStatus === 'used' && !q(`[data-doc="${usageId}"]`), { label: 'used document hidden' });
+check(fsdb.__store.get(usagePath)?.usageStatus === 'used', 'documents: marking used persists without deletion');
+await click('[data-usage="used"]');
+check(!!q(`[data-doc="${usageId}"]`) && text$().includes(usageTitle), 'documents: history keeps used document accessible');
+await goto('#/trip/t1/documents');
+await waitFor(() => q('[data-act="usage"]'), { label: 'documents reloaded' });
+check(!q(`[data-doc="${usageId}"]`), 'documents: used status survives page reload');
+await click('[data-usage="used"]');
+await click(`[data-doc="${usageId}"] [data-act="usage"]`);
+await waitFor(() => fsdb.__store.get(usagePath)?.usageStatus === 'unused', { label: 'document restored' });
+await click('[data-usage="unused"]');
+check(!!q(`[data-doc="${usageId}"]`), 'documents: restoring returns document to main list');
+
 console.log('\n▶ import / export (admin-only Excel)');
 await goto('#/trip/t1/import');
 await waitFor(() => text$().includes('Excel') || text$().includes('นำเข้า'), { label: 'import page' });
