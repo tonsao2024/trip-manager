@@ -269,3 +269,36 @@ export function testDebtMapZoomLivesOnTheCard() {
   assert(/\.debt-zoom-btn[^{]*\{[^}]*min-height: 40px/.test(css), 'the zoom buttons are real touch targets');
   assert(/\.debt-map-edge\.is-dimmed/.test(css), 'hovering a transfer row dims the other lines');
 }
+
+export function testDebtMapAmountsPreferPayerEndInBothDirections() {
+  for (const reverse of [false, true]) {
+    const edge = {
+      start: { x: reverse ? 720 : 100, y: 250 },
+      control: { x: 410, y: 250 },
+      end: { x: reverse ? 100 : 720, y: 250 }, label: '฿12,345.67'
+    };
+    const obstacle = { left: edge.start.x - 30, right: edge.start.x + 30, top: 220, bottom: 280 };
+    const [spot] = layoutDebtMapAmounts([edge], [obstacle]);
+    assert(spot.kind === 'label' && spot.t < 0.2, 'full amount sits near the payer, not the middle or receiver');
+    assert(!shares(spot.box, obstacle, 4), 'the full plate clears the source avatar');
+  }
+}
+
+export async function testDebtMapDenseLayoutKeepsFullAmountsWithoutCollisions() {
+  const { completeDebtMapAmounts } = await import('../../src/js/utils/debtMap.js');
+  const edges = Array.from({ length: 25 }, (_, i) => ({
+    start: { x: 80, y: 100 }, control: { x: 200, y: 40 }, end: { x: 320, y: 100 },
+    label: `฿${i + 1},234,567.89`
+  }));
+  const obstacles = [{ left: 50, right: 110, top: 70, bottom: 130 }];
+  const options = { width: 400, height: 200 };
+  const initial = layoutDebtMapAmounts(edges, obstacles, options);
+  const result = completeDebtMapAmounts(initial, edges, obstacles, options);
+  assert(result.positions.length === edges.length, 'every transfer has its full amount');
+  result.positions.forEach((p, i) => {
+    assert(p.kind === 'label' && p.label === edges[i].label, 'never replace amounts with reference numbers');
+    assert(p.box.left >= 8 && p.box.right <= result.width - 8 && p.box.bottom <= result.height - 8, 'plates remain in the exported SVG');
+    assert(!obstacles.some(box => shares(p.box, box, 4)), 'callouts avoid names and avatars');
+    for (const other of result.positions.slice(0, i)) assert(!shares(p.box, other.box, 4), 'full amounts never overlap');
+  });
+}

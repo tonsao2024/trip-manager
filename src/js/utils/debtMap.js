@@ -40,7 +40,7 @@ const overlaps = (a, b, spacing) => !(
 
 /** Text width of an amount (Google Sans Code is fixed-width, so this is tight). */
 const widthFor = (label, charWidth, minWidth = 58) =>
-  Math.min(220, Math.max(minWidth, Math.ceil([...label].length * charWidth + 36)));
+  Math.max(minWidth, Math.ceil([...label].length * charWidth + 36));
 
 /** Tangent angle at `t`, normalised to (−90°, 90°] so the label text stays upright. */
 export const debtMapLabelAngle = (edge, t = 0.5) => {
@@ -68,10 +68,9 @@ export function layoutDebtMapAmounts(edges = [], obstacles = [], {
   numberSize = 20,
   amountOnly = false
 } = {}) {
-  // Start at the middle of the arc and walk outwards: the label belongs where a
-  // reader looks first, and sliding along the same curve keeps it on its line.
-  const samples = Array.from({ length: 81 }, (_, i) => 0.1 + i * 0.01)
-    .sort((a, b) => Math.abs(a - 0.5) - Math.abs(b - 0.5));
+  // Search from the payer towards the receiver. Collision boxes include the
+  // whole rotated plate, so the first fit is the closest readable source slot.
+  const samples = Array.from({ length: 97 }, (_, i) => 0.02 + i * 0.01);
   const placed = [];
   const positions = [];
 
@@ -126,6 +125,46 @@ export function layoutDebtMapAmounts(edges = [], obstacles = [], {
     positions.push(position);
   }
   return positions;
+}
+
+/** Keep every full amount visible when the arcs run out of space.
+ * Prefer free space nearest the source, with a short leader to its own arc.
+ * Only grow downwards if the original sheet has no collision-free slot left.
+ */
+export function completeDebtMapAmounts(placements, edges, obstacles = [], {
+  width = 820, height = 500, gap = 4, padding = 8, charWidth = 6.7, labelHeight = 21
+} = {}) {
+  const occupied = [...obstacles, ...placements.filter(p => p.kind === 'label').map(p => p.box)];
+  let bottom = height;
+  const positions = placements.map((position, i) => {
+    if (position.kind === 'label') return position;
+    const edge = edges[i];
+    const label = String(edge.label ?? '');
+    const plateWidth = widthFor(label, charWidth);
+    const anchor = curvePoint(edge.start, edge.control, edge.end, 0.06);
+    const candidates = [];
+    for (let y = padding + labelHeight / 2; y <= height - padding - labelHeight / 2; y += labelHeight + gap) {
+      for (let x = padding + plateWidth / 2; x <= width - padding - plateWidth / 2; x += 12) {
+        candidates.push({ x, y });
+      }
+    }
+    candidates.sort((a, b) => Math.hypot(a.x - anchor.x, a.y - anchor.y) - Math.hypot(b.x - anchor.x, b.y - anchor.y));
+    let point = candidates.find(p => {
+      const box = boxFor({ ...p, width: plateWidth, height: labelHeight });
+      return !occupied.some(other => overlaps(box, other, gap));
+    });
+    if (!point) {
+      point = {
+        x: Math.max(padding + plateWidth / 2, Math.min(width - padding - plateWidth / 2, anchor.x)),
+        y: bottom + gap + labelHeight / 2
+      };
+      bottom = point.y + labelHeight / 2 + padding;
+    }
+    const box = boxFor({ ...point, width: plateWidth, height: labelHeight });
+    occupied.push(box);
+    return { kind: 'label', ...point, angle: 0, width: plateWidth, height: labelHeight, label, box, leader: anchor };
+  });
+  return { positions, width: Math.max(width, ...positions.map(p => p.box.right + padding)), height: bottom };
 }
 
 /** Stable, high-contrast colours for debt-map participants and transfer lines. */

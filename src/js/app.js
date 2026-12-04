@@ -46,7 +46,7 @@ import { listMembers, createMember, updateMember, deleteMember, countMemberRefer
 import { dayjs, formatDate, formatTime, formatDuration, getTripDays, determineUpNextDay, parseDurationInput, thaiDate, thaiDateRange } from './utils/date.js';
 import { expensesInThb, convertCurrency, formatCurrency, formatCurrencyHtml, formatAmount, parseCurrencyInput, moneyHtml, thbPlusLabelHtml, origTextChipHtml, getCurrencyDecimals, toMinor, fromMinor, calculateNetTotal, toThbMinor, resolveTripThbRate, rememberThbRate, distributeBudgetEqually, tripCurrencyList } from './utils/currency.js';
 import { calculateSettlement, buildSettlementStatements, transactionSources, cardSummary, pendingPayerExpenses, groupTransfersByPayer } from './utils/settlement.js';
-import { debtMapColor, debtMapCanvas, debtMapNodeAngles, layoutDebtMapAmounts, debtMapEdgeRuns } from './utils/debtMap.js';
+import { debtMapColor, debtMapCanvas, debtMapNodeAngles, layoutDebtMapAmounts, completeDebtMapAmounts, debtMapEdgeRuns } from './utils/debtMap.js';
 import { splitCustom, splitEqual, participantsOf, averagePerPerson, scaleToTotal } from './utils/split.js';
 import { escapeHtml, sanitizeUrl } from './utils/sanitize.js';
 import { APP_VERSION, APP_VERSION_LABEL, APP_UPDATED_ISO, APP_NAME, APP_AUTHOR, APP_NAME_BY, appUpdatedLabel, appUpdatedShort, copyrightNote } from './utils/buildInfo.js';
@@ -11071,23 +11071,25 @@ async function renderSettlement(params) {
         labelHeight: compact ? 23 : 21,
         charWidth: FS.charW,
         numberSize: compact ? 23 : 21,
-        // The expanded sheet keeps widening until every amount has its full pill;
-        // the bounded on-page sheet hands the rest to numbered dots instead of
-        // letting a pill sit on a name or on another pill.
-        amountOnly: detailed && layoutAttempt >= sheet.maxAttempt
+        // Never force overlapping plates; remaining amounts get source callouts.
+        amountOnly: false
       }
     );
     const placementByIndex = new Map(
       edgeRows.map((edge, i) => [i, edge]).sort((a, b) => a[1].arc - b[1].arc).map(([i], k) => [i, placements[k]])
     );
     const orderedPlacements = edgeRows.map((edge, i) => placementByIndex.get(i) || { kind: 'none' });
-    // Make more space and re-layout people/lines instead of moving amounts
-    // into a detached side column or replacing them with numbered dots.
+    // Try the normal sheet growth before using nearby source callouts.
     if (orderedPlacements.some(position => position.kind !== 'label') && sheet.canGrow) {
       return debtMapHtml(layoutAttempt + 1, { detailed });
     }
-    const W = graphWidth;
-    edgeRows.forEach((edge, i) => { edge.placement = orderedPlacements[i]; });
+    const complete = completeDebtMapAmounts(orderedPlacements, edgeRows, [...nodeBoxes, ...nodeTextBoxes], {
+      width: graphWidth, height: GRAPH_H, padding: 7, gap: 4,
+      charWidth: FS.charW, labelHeight: compact ? 23 : 21
+    });
+    const W = complete.width;
+    const drawingHeight = complete.height;
+    edgeRows.forEach((edge, i) => { edge.placement = complete.positions[i]; });
 
     let edgesHtml = '';
     let labelsHtml = '';
@@ -11097,6 +11099,9 @@ async function renderSettlement(params) {
       // (utils/debtMap.js owns the rule) — a line may no longer cross a label.
       const runs = debtMapEdgeRuns(edge, nodeTextBoxes, { gap: compact ? 4 : 5, samples: 96 });
       const d = `M${edge.start.x.toFixed(1)},${edge.start.y.toFixed(1)} Q${edge.control.x.toFixed(1)},${edge.control.y.toFixed(1)} ${edge.end.x.toFixed(1)},${edge.end.y.toFixed(1)}`;
+      if (placement.leader) {
+        edgesHtml += `<path d="M${placement.leader.x.toFixed(1)},${placement.leader.y.toFixed(1)} L${placement.x.toFixed(1)},${placement.y.toFixed(1)}" fill="none" stroke="${escapeHtml(color)}" stroke-width="1.2" stroke-dasharray="3 3" pointer-events="none"/>`;
+      }
       const onLine = placement.kind === 'label'
         ? `<g class="debt-pill debt-map-amount-label is-amount" data-pill="${edge.index + 1}" data-label-kind="label" data-overflow-label="false" transform="translate(${placement.x.toFixed(1)} ${placement.y.toFixed(1)}) rotate(${placement.angle.toFixed(1)})">
              <rect x="${(-placement.width / 2).toFixed(1)}" y="${(-placement.height / 2).toFixed(1)}" width="${placement.width.toFixed(1)}" height="${placement.height.toFixed(1)}" rx="${(placement.height / 2).toFixed(1)}" fill="var(--surface)" stroke="${escapeHtml(color)}" stroke-opacity=".55" stroke-width="1"/>
@@ -11188,9 +11193,9 @@ async function renderSettlement(params) {
         <div class="debt-map-container">
           <div class="debt-map-viewport" data-debt-zoom-viewport tabindex="0" role="group"
                aria-label="${escapeHtml(th('แผนที่หนี้แบบซูมได้ — ลากเพื่อเลื่อน ปุ่ม + และ − เพื่อซูม','Zoomable debt map — drag to pan, + and − to zoom'))}"
-               style="--debt-map-natural-width:${W}px;--debt-map-natural-height:${GRAPH_H}px">
+               style="--debt-map-natural-width:${W}px;--debt-map-natural-height:${drawingHeight}px">
             <div class="debt-map-stage" data-debt-zoom-stage style="width:${W}px">
-              <svg class="debt-map-svg${compact ? ' debt-map-svg--compact' : ''}" viewBox="0 0 ${W} ${GRAPH_H}" width="${W}" height="${GRAPH_H}" style="--debt-map-natural-width:${W}px" role="group" aria-label="${escapeHtml(th('แผนที่หนี้: สมาชิกทุกคนเชื่อมด้วยเส้นการโอนเงิน', 'Debt map: every member connected with money-transfer lines'))}">
+              <svg class="debt-map-svg${compact ? ' debt-map-svg--compact' : ''}" viewBox="0 0 ${W} ${drawingHeight}" width="${W}" height="${drawingHeight}" style="--debt-map-natural-width:${W}px" role="group" aria-label="${escapeHtml(th('แผนที่หนี้: สมาชิกทุกคนเชื่อมด้วยเส้นการโอนเงิน', 'Debt map: every member connected with money-transfer lines'))}">
                 <defs>${markerDefs.join('')}</defs>${edgesHtml}${labelsHtml}${nodesHtml}
               </svg>
             </div>
