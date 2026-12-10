@@ -58,13 +58,23 @@ try {
               const r = el.getBoundingClientRect();
               return r.left < -1 || r.right > viewport + 1 || el.scrollWidth > el.clientWidth + 1;
             }).map(el => el.textContent.trim());
+            // The reported bug: the stacked rows collapsed the chip strip to
+            // flex-basis 0, clipping every chip to a 2px sliver — a chip must
+            // sit fully inside its own strip, not merely within the viewport.
+            const vclips = filters.filter(c => {
+              const strip = c.closest('.chip-row');
+              if (!strip) return false;
+              const r = c.getBoundingClientRect();
+              const s = strip.getBoundingClientRect();
+              return s.height > 0 && (r.top < s.top - 1 || r.bottom > s.bottom + 1);
+            }).map(el => el.textContent.trim());
             const title = root.querySelector('.expense-card[data-expense="e1"] .expense-title');
             const currency = root.querySelector('#exp-sum-total .money-primary');
             const decimal = currency?.querySelector('.money-dec');
             const summary = root.querySelector('.exp-summary');
             const card = root.querySelector('.expense-card[data-expense="e1"]');
             const head = card?.querySelector('.expense-amount');
-            return { clips, viewport, documentWidth: document.documentElement.scrollWidth,
+            return { clips, vclips, viewport, documentWidth: document.documentElement.scrollWidth,
               kpiScroll: summary.scrollWidth - summary.clientWidth,
               titleText: title.textContent, titleStyle: getComputedStyle(title).textOverflow,
               titleWhitespace: getComputedStyle(title).whiteSpace,
@@ -77,6 +87,7 @@ try {
           assert.equal(report.documentWidth, report.viewport, JSON.stringify(report));
           assert.equal(report.kpiScroll, 0, JSON.stringify(report));
           assert.deepEqual(report.clips, [], JSON.stringify(report));
+          assert.deepEqual(report.vclips, [], JSON.stringify(report));
           assert(report.amountRightAligned, JSON.stringify(report));
           assert(report.amountFont >= 14, `expense amount stays readable (${report.amountFont}px)`);
           assert.equal(report.titleStyle, 'clip');

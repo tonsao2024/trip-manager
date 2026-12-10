@@ -287,23 +287,28 @@ html[data-depth="flat"] :is(.card-hover:hover, .place-card:hover) { box-shadow: 
 #settle-views .chip:nth-child(2) { --chip-tone: #a064d8; }
 #settle-views .chip:nth-child(3) { --chip-tone: #1d9e8a; }
 
-/* On phones, keep each filter family as its own swipeable chip strip. */
+/* On phones the expense filters stack label-over-chips, one family per row. */
 @media (max-width: 767px) {
   .expense-filter-bar { gap: 8px; }
   .expense-filter-row { align-items: stretch; flex-direction: column; gap: 8px; }
   .expense-filter-group { align-items: stretch; flex-direction: column; gap: 3px; padding: 0; border: 0; }
   /* Chip text identifies the filter on phones; hiding the extra overline keeps
-     the long swipe rows clear of the fixed add-expense button. */
+     the long rows clear of the fixed add-expense button. */
   .expense-filter-row--primary .expense-filter-label { display: none; }
   .expense-filter-label { font-size: 11px; line-height: 1.25; }
-  .expense-filter-group .chip-row {
+  /* The rows stack vertically here, so the desktop chip-row `flex: 1 1 0`
+     resolves as a HEIGHT of 0: the chips collapsed into their 2px padding and
+     were clipped to a sliver — the reported “buttons covered / cannot be used”
+     bug on the expenses page. Keep the strip content-sized and wrapped instead,
+     so every chip stays inside the panel, inside the viewport, and tappable. */
+  #expenses-view .expense-filter-bar .chip-row {
+    flex: 0 0 auto;
     width: 100%;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: 6px;
-    overflow-x: auto;
-    overflow-y: hidden;
-    padding: 0 0 4px;
-    scroll-snap-type: x proximity;
+    overflow: visible;
+    padding: 0;
+    scroll-snap-type: none;
   }
   .expense-filter-group .chip { flex: 0 0 auto; min-height: 36px; padding: 5px 12px; font-size: 12px; }
   .expense-filter-group--view { flex-direction: row; align-items: center; justify-content: space-between; }

@@ -74,12 +74,12 @@
        menu is shaped here. It loads after the legacy sheets and before the
        compiled Tailwind utilities; Settings → Appearance can re-scale radius /
        density / depth live. -->
-  <link rel="stylesheet" href="./src/css/flat.css?v=48&amp;theme-fix=3&amp;dashboard-fix=1&amp;expense-v46=1&amp;expense-desktop=1&amp;doc-owner=1&amp;tile-select=1&amp;auth-browser=1">
+  <link rel="stylesheet" href="./src/css/flat.css?v=48&amp;theme-fix=3&amp;dashboard-fix=1&amp;expense-v46=1&amp;expense-desktop=1&amp;doc-owner=1&amp;tile-select=1&amp;auth-browser=1&amp;expense-chips=1">
   <!-- Tailwind: precompiled static utilities (tools/build-assets.mjs).
        Replaces the Play CDN runtime compiler. Loaded AFTER the app stylesheets
        to keep the same cascade order the CDN's injected <style> used to have. -->
   <link rel="stylesheet" href="./src/css/tailwind.css?v=48">
-  <link rel="stylesheet" href="./src/css/dimension.css?v=48&amp;cover-fix=1&amp;debt-fit=1&amp;cover-crop=1&amp;debt-zoom=1&amp;debt-fan=1">
+  <link rel="stylesheet" href="./src/css/dimension.css?v=48&amp;cover-fix=1&amp;debt-fit=1&amp;cover-crop=1&amp;debt-zoom=1&amp;debt-fan=1&amp;expense-chips=1">
   <!-- v41 “Google Material” skin — loads LAST so the whole product reads like
        Google Maps / Google Travel (Google Sans, white cards on the grey canvas,
        Google blue, Material elevation, pill chips). Everything it overrides is
