@@ -3860,6 +3860,18 @@ body::before {
    secondary currency instead of the digits. */
 .exp-summary-total .money-primary { white-space: nowrap; }
 .exp-summary-facts .money-primary { white-space: nowrap; font-size: inherit; }
+/* Fact tiles on a phone: a figure wider than its tile (the phone check seeds an
+   extreme amount on purpose) breaks inside its own tile instead of spilling
+   over the neighbour. The size steps down only as far as the narrow screen
+   needs, so ordinary amounts keep their single line. */
+@media (max-width: 640px) {
+  .exp-summary-facts .kpi-mini { padding: 10px 8px; }
+  .exp-summary-facts .kpi-mini .money-primary {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: clamp(12px, 4vw, 16px);
+  }
+}
 .exp-summary-note {
   display: flex;
   align-items: flex-start;
@@ -4142,7 +4154,10 @@ body::before {
 .exp-card-status .badge { font-size: 11px; padding: 1px 7px; line-height: 1.5; }
 .expense-card .expense-amount {
   min-width: 0;
-  max-width: 48%;
+  /* No max-width: a percentage here resolves against the amount's own grid
+     area, which the `auto` column sizes to the figure — the cap then shrank
+     the box to ~half of it and broke the number mid-digit (“฿2,064.” / “00”).
+     The auto column already stops the figure from eating the title's room. */
   text-align: right;
 }
 .expense-card .expense-amount .money-primary {
@@ -4252,11 +4267,10 @@ body::before {
   .expense-card .expense-extras { padding-left: 0; }
   .expense-card .expense-facts { gap: 4px 8px; }
   .expense-card .exp-fact { max-width: 60vw; }
-  /* The head is a 3-column grid; the amount gets a bit more room on a phone and
-     its figure scales instead of clipping, because the test forbids both wrap and
-     ellipsis on an amount. */
-  .expense-card .expense-amount { max-width: 52%; }
-  .expense-card .expense-amount .money-primary { font-size: clamp(13.5px, 4.1vw, 15px); }
+  /* The head is a 3-column grid; the amount keeps its full column on a phone
+     and its figure scales instead of clipping, because the phone check forbids
+     both wrap and ellipsis on an amount (and requires ≥14px). */
+  .expense-card .expense-amount .money-primary { font-size: clamp(14px, 4.1vw, 15px); }
   .expense-card .expense-actions { gap: 2px; }
   .expense-card .expense-actions .icon-btn { width: 34px; height: 34px; }
 }
