@@ -671,13 +671,58 @@ select.input { border-radius: var(--radius); }
   .tx-payer-head { flex-wrap: nowrap; }
   .tx-payer-person { flex: 1 1 auto; }
   .tx-payer-total { flex: 0 0 auto; }
-  .tx-payer-recipients { padding-left: 16px; }
-  .tx-row, .tx-recipient-row {
-    grid-template-columns: minmax(0, 1fr) auto; row-gap: 8px;
-    grid-template-areas: "who amount" "who act" "details details";
+  .tx-payer-group { padding: 12px 0; }
+  .tx-payer-recipients { margin-top: 2px; padding-left: 16px; }
+  /* Compact transfers (a request: each item sat on too many wide lines, so the
+     list scrolled forever) — TWO tight lines per transfer instead of three
+     staggered ones: line 1 = recipient + amount, line 2 = breakdown link +
+     “จ่ายแล้ว”. The “โอนให้” overline is dropped here — the payer's
+     “ต้องโอนให้ N คน” head already carries the direction, and the name gets
+     its full width back for truncation instead of a label nobody re-reads. */
+  .tx-recipient-person {
+    gap: 8px;
+    /* the chip keeps a comfortable tap height now that the “โอนให้” overline
+       is gone (a 28px avatar alone read as a target<32 warning) */
+    min-height: 32px;
   }
-  .tx-row-actions { justify-content: flex-end; }
-  .tx-recipient-row .tx-details { margin-top: 0; padding-left: 0; }
+  .tx-recipient-person small { display: none; }
+  .tx-row, .tx-recipient-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "who amount" "details act";
+    column-gap: 10px;
+    row-gap: 0;
+    padding: 8px 0;
+  }
+  .tx-row-actions { justify-content: flex-end; align-self: center; }
+  .tx-recipient-row .tx-details {
+    grid-area: details;
+    margin-top: 0;
+    padding-left: 0;
+    min-width: 0;
+    align-self: center;
+  }
+  /* One line, ever — the link truncates with … instead of wrapping the row
+     taller again on a 320px screen. */
+  .tx-details > summary {
+    display: block;
+    min-height: 28px;
+    line-height: 28px;
+    font-size: 11.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+  /* Chrome keeps layout boxes for the content of a CLOSED <details>
+     (content-visibility), and inside this narrower column those hidden source
+     rows reflow to a sliver. Hide them outright while closed — they reappear
+     the moment the row opens. */
+  .tx-details:not([open]) > .tx-sources,
+  .tx-details:not([open]) > .tx-details-note { display: none; }
+  /* Opened breakdown: the source rows need the full width, so the sources take
+     the whole row and the button drops to a line of its own beneath. */
+  .tx-recipient-row:has(.tx-details[open]) .tx-details { grid-column: 1 / -1; }
+  .tx-recipient-row:has(.tx-details[open]) .tx-row-actions { grid-row: 3; grid-column: 2; }
 }
 
 /* “กระทัดรัด” — keep the totals, hide the item rows */
