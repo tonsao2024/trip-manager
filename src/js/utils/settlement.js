@@ -428,7 +428,7 @@ export function transactionSources(tx, expenses = [], { includeEstimated = false
       totalMinor: Number(e.netTotalMinor) || 0,
       // All payers and what each one put in — a shared bill names everyone who paid.
       payers: expensePayments(e).map(p => ({ memberId: p.memberId, amountMinor: p.amountMinor })),
-      currency: e.currency || null,
+      currency: e.originalExpense?.currency || e.currency || null,
       method: sourceMethod(e, tx),
       estimated: Boolean(e.isEstimated)
     });
