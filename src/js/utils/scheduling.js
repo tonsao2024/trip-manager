@@ -43,6 +43,10 @@ export function recalculateSchedule(items, changedItemId, options = {}) {
     const curr = result[i];
     if (i === 0) {
       if (!curr.startAt) continue; // nothing to anchor the day on
+    } else if (i === startIdx) {
+      // Anchor (non-first): keep the start time the user typed — only re-chain
+      // the stops AFTER it. Recomputing it from the previous stop would discard
+      // an explicit edit (the reported "start time not saved" bug).
     } else {
       const prev = result[i-1];
       if (prev.startAt) {
