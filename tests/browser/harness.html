@@ -142,6 +142,117 @@
     </div>
   </div>
 
+  <!-- 1b) modern per-person receipt (v41 answer-cards structure, the one reported broken) -->
+  <div class="receipt-grid" id="receipt-grid-modern" style="margin-top:16px;">
+    <div class="receipt" id="receipt-u2" data-receipt="u2">
+      <div class="receipt-head">
+        <div class="receipt-title">เคลียร์บิล</div>
+        <div class="receipt-sub">Lost in Japan 2027 · 15–24 ม.ค. 2570</div>
+      </div>
+      <div class="rcpt-member-bar">
+        <div class="avatar" style="width:58px;height:58px;font-size:22px;font-weight:600;border-radius:18px;flex-shrink:0;background:#8bb89a;color:#fff;display:grid;place-items:center;">AN</div>
+        <div class="min-w-0 flex-1">
+          <div class="rcpt-member-label">ใบเสร็จของ</div>
+          <div class="receipt-member-name receipt-member-name--lg">Anuwat Noopeng <span style="font-size:11px;padding:2px 8px;border-radius:999px;background:#e8f0fe;color:#1967d2;">คุณ</span></div>
+          <div class="rcpt-member-sub">จ่ายแล้ว 0 · ร่วมหาร 6</div>
+        </div>
+      </div>
+
+      <div class="rcpt-cards">
+        <section class="rcpt-card rcpt-card--in" data-receipt-answer="in">
+          <div class="rcpt-card-head"><span aria-hidden="true">↓</span> ต้องรับ — เงินที่จ่ายไปก่อน</div>
+          <div class="rcpt-card-amount">฿0.00</div>
+          <div class="rcpt-card-meta">จ่ายไป 0 รายการ</div>
+        </section>
+        <section class="rcpt-card rcpt-card--out" data-receipt-answer="out">
+          <div class="rcpt-card-head"><span aria-hidden="true">↑</span> ต้องจ่าย — ส่วนที่ต้องรับผิดชอบ</div>
+          <div class="rcpt-card-amount">฿7,924.23</div>
+          <div class="rcpt-card-meta">ร่วมหาร 6 รายการ</div>
+        </section>
+        <section class="rcpt-card rcpt-card--net is-neg">
+          <div class="rcpt-card-head"><span aria-hidden="true">↑</span> สุทธิ — ต้องจ่ายคืน</div>
+          <div class="rcpt-card-amount">-฿7,924.23</div>
+          <div class="rcpt-card-meta">ต้องจ่ายให้เพื่อนในทริป · ≈ ¥36,019</div>
+        </section>
+        <section class="rcpt-card rcpt-card--who" data-receipt-answer="who">
+          <div class="rcpt-card-head"><span aria-hidden="true">👥</span> คุณต้องจ่ายใคร</div>
+          <div class="rcpt-who-list">
+            <button type="button" class="rcpt-who-row is-out" data-settle-person="u99">
+              <span class="rcpt-who-dir" aria-hidden="true">↗</span>
+              <span class="avatar" style="width:26px;height:26px;font-size:12px;background:#6b8cff;color:#fff;border-radius:999px;display:grid;place-items:center;">EK</span>
+              <span class="rcpt-who-name">Ekkapob Uamsawat<span class="rcpt-who-role">โอนให้</span></span>
+              <b class="rcpt-who-amount">−฿7,924.23</b>
+              <span class="no-export">›</span>
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <p class="rcpt-hint no-export">แตะไอคอนข้อความข้างรายการ เพื่อทักท้วงหรือสอบถาม</p>
+
+      <div class="rcpt-details">
+        <section class="rcpt-block rcpt-block--recv" data-receipt-section="received">
+          <div class="rcpt-block-head">
+            <span class="rcpt-block-title">รับ — เงินที่จ่ายไป</span>
+            <span class="rcpt-block-total">฿0.00</span>
+          </div>
+          <div class="rcpt-block-body">
+            <p class="rcpt-empty">ยังไม่ได้จ่ายรายการใด</p>
+            <div class="rcpt-block-total-line"><span>รวมรับ</span><b>฿0.00</b></div>
+          </div>
+        </section>
+
+        <section class="rcpt-block rcpt-block--deduct" data-receipt-section="deduct">
+          <div class="rcpt-block-head">
+            <span class="rcpt-block-title">หัก — ส่วนที่ต้องรับผิดชอบ</span>
+            <span class="rcpt-block-total">฿7,924.23</span>
+          </div>
+          <div class="rcpt-block-body">
+            <div class="rcpt-row">
+              <div class="rcpt-row-main">
+                <div class="rcpt-row-title">GALA Yuzawa Mountain field Lift Ticket</div>
+                <div class="rcpt-row-sub">6 ต.ค. · เงินสด</div>
+                <div class="rcpt-row-payers">จ่ายโดย Ekkapob Uamsawat ฿3,124.20</div>
+              </div>
+              <div class="rcpt-row-side"><span class="rcpt-row-amount">฿3,124.20</span></div>
+            </div>
+            <div class="rcpt-row rcpt-extra" hidden>
+              <div class="rcpt-row-main">
+                <div class="rcpt-row-title">เดินทางไป Hakuba</div>
+                <div class="rcpt-row-sub">21 ม.ค. · บัตรเครดิต</div>
+                <div class="rcpt-row-payers">จ่ายโดย Nuttaphol Kumparnooch ฿6,955.77</div>
+              </div>
+              <div class="rcpt-row-side"><span class="rcpt-row-amount">฿30.00</span></div>
+            </div>
+            <button class="rcpt-showall no-export" data-rcpt-more="deduct" type="button"><span data-more-label>ดูทั้งหมด 2 รายการ</span></button>
+            <div class="rcpt-block-total-line"><span>รวมหัก (ส่วนที่ต้องรับผิดชอบ)</span><b>฿7,924.23</b></div>
+          </div>
+        </section>
+
+        <section class="rcpt-block rcpt-block--balance" data-receipt-section="balance">
+          <div class="rcpt-block-head">
+            <span class="rcpt-block-title">คงเหลือ — สรุปสุดท้าย</span>
+          </div>
+          <div class="rcpt-block-body">
+            <div class="rcpt-sum">
+              <div class="rcpt-sum-row"><span>รับ</span><b>฿0.00</b></div>
+              <div class="rcpt-sum-row"><span>หัก</span><b>− ฿7,924.23</b></div>
+              <div class="rcpt-sum-total is-negative"><span>คงเหลือ</span><b>−฿7,924.23</b></div>
+              <div class="rcpt-sum-note">ต้องจ่ายคืนให้เพื่อนในทริป • ประมาณในสกุลหลัก ¥36,019</div>
+              <div class="rcpt-sum-transfers"><div class="settle-answers"><button type="button" class="settle-answer-row out" data-settle-person="u99"><span class="settle-answer-dir">↗</span><span class="settle-answer-who">จ่ายให้ Ekkapob Uamsawat</span><b class="settle-answer-amount">−฿7,924.23</b><span class="no-export">›</span></button></div></div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div class="receipt-foot">1 JPY ≈ 0.2200 THB · ออกโดย Trip Manager by TonSkywalker · 11 ธ.ค. 2569 21:00</div>
+      <div class="btn-row mt-3 no-export">
+        <button type="button" class="btn btn-secondary btn-sm">บันทึก PNG (ละเอียด)</button>
+        <button type="button" class="btn btn-ghost btn-sm">PNG (กระทัดรัด)</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 2) itinerary export sheet (map + every day) -->
   <div class="itin-sheet" id="itinerary-export-sheet">
     <header class="itin-sheet-head">
@@ -210,7 +321,7 @@
 </div>
 
 <script type="module">
-  import { exportToPngToCanvas, exportToPng } from '/src/js/exports/index.js';
+  import { exportToPngToCanvas, exportToPng, stackCanvases } from '/src/js/exports/index.js';
   import { findModernColors, buildPlainClone } from '/src/js/utils/colors.js';
   import { schematicMap } from '/src/js/exports/itineraryMap.js';
 
@@ -283,6 +394,121 @@
     } finally {
       built.cleanup();
     }
+  }
+
+  // ---- modern receipt (v41) cases: the exact structure that was reported broken ----
+  try {
+    // Case A: detailed export — unfold rows, hide no-export, keep "who to pay" visible.
+    {
+      const receipt = document.getElementById('receipt-u2');
+      const grid = document.getElementById('receipt-grid-modern');
+      grid.classList.remove('is-compact');
+      const folded = [...receipt.querySelectorAll('.rcpt-extra[hidden]')];
+      folded.forEach(r => r.removeAttribute('hidden'));
+      const hidden = [...receipt.querySelectorAll('.no-export')];
+      hidden.forEach(x => { x.dataset.prevDisplay = x.style.display; x.style.display = 'none'; });
+      try {
+        const canvas = await exportToPngToCanvas(receipt, { scale: 2 });
+        const ratio = inkRatio(canvas);
+        out.dataUrls['receipt-modern-full'] = { width: canvas.width, height: canvas.height, url: canvas.toDataURL('image/png') };
+        if (!(ratio > 0.01)) out.errors.push(`receipt-u2 detailed: looks blank (ink ${ratio})`);
+        else out.steps.push(`receipt-u2 detailed → ok (${canvas.width}×${canvas.height}, ink ${(ratio * 100).toFixed(1)}%)`);
+
+        const whoRow = receipt.querySelector('.rcpt-who-row');
+        if (!whoRow) out.errors.push('receipt-u2 detailed: missing .rcpt-who-row');
+        else if (whoRow.classList.contains('no-export')) out.errors.push('receipt-u2 detailed: .rcpt-who-row must NOT be no-export');
+        else out.steps.push('receipt-u2 detailed: who-to-pay row is present and exportable');
+
+        const sumTransfers = receipt.querySelector('.rcpt-sum-transfers');
+        if (!sumTransfers) out.errors.push('receipt-u2 detailed: missing .rcpt-sum-transfers');
+        else if (sumTransfers.classList.contains('no-export')) out.errors.push('receipt-u2 detailed: .rcpt-sum-transfers must NOT be no-export');
+        else out.steps.push('receipt-u2 detailed: sum-transfers visible');
+
+        const extra = receipt.querySelector('.rcpt-row.rcpt-extra');
+        if (!extra) out.errors.push('receipt-u2 detailed: missing extra row');
+        else if (extra.hasAttribute('hidden')) out.steps.push('receipt-u2 detailed: extra row restored to hidden after export');
+        else out.errors.push('receipt-u2 detailed: extra row was not restored to hidden');
+
+        const btnRow = receipt.querySelector('.btn-row.no-export');
+        if (btnRow && btnRow.style.display === 'none') out.errors.push('receipt-u2 detailed: no-export controls not restored');
+        else out.steps.push('receipt-u2 detailed: no-export controls restored');
+
+        if (receipt.classList.contains('export-flat')) out.errors.push('receipt-u2 detailed: export-flat leaked onto receipt');
+        if (grid.classList.contains('is-compact')) out.errors.push('receipt-u2 detailed: compact leaked onto grid');
+      } finally {
+        hidden.forEach(x => { x.style.display = x.dataset.prevDisplay || ''; delete x.dataset.prevDisplay; });
+        folded.forEach(r => r.setAttribute('hidden', ''));
+      }
+    }
+
+    // Case B: compact export — details hidden, answer cards still present.
+    {
+      const receipt = document.getElementById('receipt-u2');
+      const grid = document.getElementById('receipt-grid-modern');
+      grid.classList.add('is-compact');
+      const hidden = [...receipt.querySelectorAll('.no-export')];
+      hidden.forEach(x => { x.dataset.prevDisplay = x.style.display; x.style.display = 'none'; });
+      try {
+        const canvas = await exportToPngToCanvas(receipt, { scale: 2 });
+        const ratio = inkRatio(canvas);
+        out.dataUrls['receipt-modern-compact'] = { width: canvas.width, height: canvas.height, url: canvas.toDataURL('image/png') };
+        if (!(ratio > 0.01)) out.errors.push(`receipt-u2 compact: looks blank (ink ${ratio})`);
+        else out.steps.push(`receipt-u2 compact → ok (${canvas.width}×${canvas.height}, ink ${(ratio * 100).toFixed(1)}%)`);
+
+        const details = receipt.querySelector('.rcpt-details');
+        const detailsStyle = details ? getComputedStyle(details).display : 'missing';
+        if (detailsStyle !== 'none') out.errors.push(`receipt-u2 compact: .rcpt-details should be hidden (got ${detailsStyle})`);
+        else out.steps.push('receipt-u2 compact: details hidden');
+
+        const netCard = receipt.querySelector('.rcpt-card--net');
+        if (!netCard) out.errors.push('receipt-u2 compact: missing net card');
+        else out.steps.push('receipt-u2 compact: answer cards present');
+      } finally {
+        hidden.forEach(x => { x.style.display = x.dataset.prevDisplay || ''; delete x.dataset.prevDisplay; });
+        grid.classList.remove('is-compact');
+      }
+    }
+
+    // Case C: stacked "export all" canvases
+    {
+      const loadCanvas = async (key) => {
+        const d = out.dataUrls[key];
+        if (!d) return null;
+        const img = new Image();
+        await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = d.url; });
+        const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+        c.getContext('2d').drawImage(img, 0, 0); return c;
+      };
+      const a = await loadCanvas('receipt-modern-full');
+      const b = await loadCanvas('receipt');
+      if (a && b) {
+        const stacked = stackCanvases([a, b], { gap: 48, background: '#eef3fb' });
+        if (!stacked) out.errors.push('stackCanvases: returned null');
+        else if (stacked.height <= a.height) out.errors.push(`stackCanvases: height ${stacked.height} should be > ${a.height}`);
+        else {
+          out.dataUrls['all-stacked'] = { width: stacked.width, height: stacked.height, url: stacked.toDataURL('image/png') };
+          out.steps.push(`stackCanvases → ok (${stacked.width}×${stacked.height})`);
+        }
+      } else {
+        out.errors.push('stackCanvases: missing source canvases');
+      }
+    }
+
+    // Case D: flat:false is the default (colorful). flat:true is opt-in (monochrome).
+    {
+      const receipt = document.getElementById('receipt-u2');
+      const before = receipt.className;
+      await exportToPngToCanvas(receipt, { scale: 1 });
+      if (receipt.className !== before) out.errors.push(`default export mutated class: ${before} -> ${receipt.className}`);
+      else out.steps.push('default export (no flat option) preserves class / no export-flat forced');
+
+      const before2 = receipt.className;
+      await exportToPngToCanvas(receipt, { scale: 1, flat: true });
+      if (receipt.className !== before2) out.errors.push(`flat:true export did not restore class: ${before2} -> ${receipt.className}`);
+      else out.steps.push('flat:true export restores class after capture');
+    }
+  } catch (e) {
+    out.errors.push(`modern receipt cases: ${e.message}\n${e.stack || ''}`);
   }
 
   window.__harnessResult = out;

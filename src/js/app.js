@@ -10084,12 +10084,12 @@ async function renderSettlement(params) {
     }
     const row = (id, amountMinor, direction) => {
       const m = state.membersMap[id] || {};
-      return `<button type="button" class="settle-answer-row ${direction} no-export" data-settle-person="${escapeHtml(id)}">
+      return `<button type="button" class="settle-answer-row ${direction}" data-settle-person="${escapeHtml(id)}">
         <span class="settle-answer-dir">${icon(direction === 'out' ? 'arrow-up-right' : 'arrow-down-left', 'w-3.5 h-3.5')}</span>
         ${showNames ? `<span class="avatar" style="width:24px;height:24px;font-size:12px;${avatarStyle(m.color)};">${m.photoURL ? `<img decoding="async" src="${escapeHtml(m.photoURL)}" class="w-full h-full rounded-full object-cover" alt="">` : escapeHtml(getInitials(m.displayName || '?'))}</span>` : ''}
-        <span class="settle-answer-who">${direction === 'out' ? th('จ่ายให้','Pay') : th('รับจาก','Receive from')} ${escapeHtml(m.displayName || '')}</span>
+        <span class="settle-answer-who">${direction === 'out' ? th('จ่ายคืนให้','Pay back') : th('รับจาก','Receive from')} ${escapeHtml(m.displayName || '')}</span>
         <b class="settle-answer-amount">${direction === 'out' ? '−' : '+'}${money(amountMinor)}</b>
-        ${icon('chevron-right', 'w-3 h-3')}
+        <span class="no-export">${icon('chevron-right', 'w-3 h-3')}</span>
       </button>`;
     };
     return `<div class="settle-answers">
@@ -10185,14 +10185,16 @@ async function renderSettlement(params) {
       }
       const row = (id, amountMinor, direction) => {
         const person = state.membersMap[id] || {};
-        return `<button type="button" class="rcpt-who-row ${direction} no-export" data-settle-person="${escapeHtml(id)}">
-          <span class="rcpt-who-dir" aria-hidden="true">${icon(direction === 'out' ? 'arrow-up-right' : 'arrow-down-left', 'w-3.5 h-3.5')}</span>
+        const isOut = direction === 'out' || direction === 'is-out';
+        const dirClass = isOut ? 'is-out' : 'is-in';
+        return `<button type="button" class="rcpt-who-row ${dirClass}" data-settle-person="${escapeHtml(id)}">
+          <span class="rcpt-who-dir" aria-hidden="true">${icon(isOut ? 'arrow-up-right' : 'arrow-down-left', 'w-3.5 h-3.5')}</span>
           <span class="avatar" style="width:26px;height:26px;font-size:12px;${avatarStyle(person.color)};">${person.photoURL ? `<img decoding="async" src="${escapeHtml(person.photoURL)}" class="w-full h-full rounded-full object-cover" alt="">` : escapeHtml(getInitials(person.displayName || '?'))}</span>
           <span class="rcpt-who-name">${escapeHtml(person.displayName || '')}
-            <span class="rcpt-who-role">${direction === 'out' ? th('โอนให้','Pay') : th('รับจาก','Receive from')}</span>
+            <span class="rcpt-who-role">${isOut ? th('จ่ายคืน','Pay back') : th('รับจาก','Receive from')}</span>
           </span>
-          <b class="rcpt-who-amount">${direction === 'out' ? '−' : '+'}${money(amountMinor)}</b>
-          ${icon('chevron-right', 'w-3.5 h-3.5')}
+          <b class="rcpt-who-amount">${isOut ? '−' : '+'}${money(amountMinor)}</b>
+          <span class="no-export">${icon('chevron-right', 'w-3.5 h-3.5')}</span>
         </button>`;
       };
       return `<div class="rcpt-who-list">
@@ -10336,7 +10338,7 @@ async function renderSettlement(params) {
               <div class="rcpt-sum-note">${positive
                 ? th('จะได้รับคืนจากเพื่อนในทริป','Gets this back from the group')
                 : th('ต้องจ่ายคืนให้เพื่อนในทริป','Owes this to the group')}${currency !== 'THB' && thbOf(m.netMinor) ? ` • ${th('ประมาณในสกุลหลัก','approx. in base currency')} ${thbOf(Math.abs(m.netMinor))}` : ''}</div>
-              <div class="rcpt-sum-transfers no-export">${transferLinesHtml(m.memberId)}</div>
+              <div class="rcpt-sum-transfers">${transferLinesHtml(m.memberId)}</div>
             </div>
             ${flaggedCount(m) ? `<div class="rcpt-summary-comments">
               <div class="rcpt-summary-comments-title">${icon('message-square', 'w-3.5 h-3.5')} ${th('มีความเห็น/ข้อทักท้วง','Comments & questions')} • ${flaggedCount(m)} ${th('รายการ','items')}</div>
@@ -10355,7 +10357,8 @@ async function renderSettlement(params) {
         </div>
 
         <div class="btn-row mt-3 no-export">
-          <button type="button" class="btn btn-secondary btn-sm" data-export-receipt="${escapeHtml(m.memberId)}">${icon('image', 'w-4 h-4')} ${th('บันทึกเป็นรูป','Save as image')}</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-export-receipt="${escapeHtml(m.memberId)}" data-export-mode="full">${icon('image', 'w-4 h-4')} ${th('บันทึก PNG (ละเอียด)','Save PNG (detailed)')}</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-export-receipt="${escapeHtml(m.memberId)}" data-export-mode="compact">${icon('rows-2', 'w-4 h-4')} ${th('PNG (กระทัดรัด)','PNG (compact)')}</button>
           <button type="button" class="btn btn-ghost btn-sm" data-share-receipt="${escapeHtml(m.memberId)}">${icon('share-2', 'w-4 h-4')} ${th('แชร์','Share')}</button>
           <button type="button" class="btn btn-ghost btn-sm" data-copy-receipt="${escapeHtml(m.memberId)}">${icon('copy', 'w-4 h-4')} ${th('คัดลอกข้อความ','Copy text')}</button>
         </div>
@@ -10371,6 +10374,11 @@ async function renderSettlement(params) {
           <button type="button" class="segmented-item ${receiptDensity === 'compact' ? 'active' : ''}" data-density="compact">${icon('align-justify', 'w-3.5 h-3.5')} ${th('กระทัดรัด','Compact')}</button>
         </div>
         <span class="text-xs text-[var(--text-tertiary)]">${th('โหมดกระทัดรัดซ่อนรายการย่อย แสดงเฉพาะยอดรับ/หัก/คงเหลือ','Compact hides the item rows and keeps the paid / share / balance answer')}</span>
+      </div>
+      <div class="btn-row mb-3 no-export" style="gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-secondary btn-sm" data-export-all-receipts="full">${icon('images', 'w-4 h-4')} ${th('ส่งออก PNG ทุกคน (ละเอียด)','Export all PNG (detailed)')}</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-export-all-receipts="compact">${icon('image', 'w-4 h-4')} ${th('ส่งออก PNG ทุกคน (กระทัดรัด)','Export all PNG (compact)')}</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-export-all-receipts-pdf="1">${icon('file-text', 'w-4 h-4')} ${th('PDF ทุกคน','All receipts PDF')}</button>
       </div>`;
   }
 
@@ -10902,35 +10910,175 @@ async function renderSettlement(params) {
       });
     }));
 
+    function ensureReceiptRendered(id) {
+      if (document.getElementById(`receipt-${id}`)) return;
+      // The overview (or a different filtered view) is on screen — render receipts
+      // with everyone visible so the target receipt exists in the DOM.
+      view = 'receipts';
+      receiptFilter = 'all';
+      document.querySelectorAll('#settle-views .chip').forEach(c => c.classList.toggle('chip-active', c.dataset.view === 'receipts'));
+      renderView();
+    }
+
+    function idFallback(id) { return String(id ?? ''); }
+
+    /**
+     * Prepare a receipt element for capture: hide interactive controls, force the
+     * requested density, and (for detailed mode) unfold every collapsed row.
+     * Returns a restore fn.
+     */
+    function prepareReceiptElementForExport(receipt, mode = 'full') {
+      if (!receipt) return () => {};
+      const grid = receipt.closest('.receipt-grid') || receipt.closest('.receipt-detail-body');
+      const wasCompact = !!grid?.classList.contains('is-compact');
+      const wantCompact = mode === 'compact';
+      if (grid) grid.classList.toggle('is-compact', wantCompact);
+
+      // In detailed mode, unfold every "show more" row so the export is complete.
+      const folded = (!wantCompact)
+        ? [...receipt.querySelectorAll('.rcpt-extra[hidden]')]
+        : [];
+      folded.forEach(r => r.removeAttribute('hidden'));
+
+      // Hide interactive controls inside this receipt only. Use display:none so
+      // the exported image doesn't keep empty gaps where buttons used to be.
+      const hidden = [...receipt.querySelectorAll('.no-export')];
+      hidden.forEach(x => { x.dataset.prevDisplay = x.style.display; x.style.display = 'none'; });
+
+      return () => {
+        hidden.forEach(x => { x.style.display = x.dataset.prevDisplay || ''; delete x.dataset.prevDisplay; });
+        folded.forEach(r => r.setAttribute('hidden', ''));
+        if (grid) grid.classList.toggle('is-compact', wasCompact);
+      };
+    }
+
+    async function exportOneReceipt(id, mode = 'full') {
+      const { exportToPng } = await import('./exports/index.js');
+      const statement = state.statements.find(x => x.memberId === id);
+      // Prefer the receipt inside the current root (e.g. the detail sheet); fall
+      // back to the main page and render the receipts view if needed.
+      let receipt = root.querySelector?.(`#receipt-${CSS.escape(idFallback(id))}`) || null;
+      if (!receipt && !inSheet) {
+        ensureReceiptRendered(id);
+        receipt = document.getElementById(`receipt-${id}`);
+      } else if (!receipt) {
+        receipt = document.getElementById(`receipt-${id}`);
+      }
+      if (!receipt) throw new Error(th('ไม่พบใบเสร็จที่จะส่งออก', 'Receipt not found'));
+      const restore = prepareReceiptElementForExport(receipt, mode);
+      try {
+        const suffix = mode === 'compact' ? '-compact' : '';
+        await exportToPng(receipt, `settlement-${(statement?.displayName || id)}${suffix}.png`);
+      } finally {
+        restore();
+      }
+    }
+
     queryAll('[data-export-receipt]').forEach(btn => btn.addEventListener('click', async () => {
       const id = btn.dataset.exportReceipt;
+      const mode = btn.dataset.exportMode === 'compact' ? 'compact' : 'full';
       const tLoad = toast.loading(th('กำลังสร้างรูป...', 'Creating image...'));
       try {
-        const { exportToPng } = await import('./exports/index.js');
-        const statement = state.statements.find(x => x.memberId === id);
-        if (!document.getElementById(`receipt-${id}`)) {
-          // The overview is on screen — render the receipts again before capturing.
-          view = 'receipts';
-          receiptFilter = 'all';   // make sure the receipt we capture exists
-          document.querySelectorAll('#settle-views .chip').forEach(c => c.classList.toggle('chip-active', c.dataset.view === 'receipts'));
-          renderView();
-        }
-        const hidden = [...document.querySelectorAll('.no-export')];
-        hidden.forEach(x => { x.style.visibility = 'hidden'; });
-        // The exported image must contain EVERY row — unfold folded items first.
-        const folded = [...(document.getElementById(`receipt-${id}`)?.querySelectorAll('.rcpt-extra[hidden]') || [])];
-        folded.forEach(r => r.removeAttribute('hidden'));
-        try {
-          await exportToPng(`receipt-${id}`, `settlement-${(statement?.displayName || id)}.png`);
-        } finally {
-          hidden.forEach(x => { x.style.visibility = ''; });
-          folded.forEach(r => r.setAttribute('hidden', ''));
-        }
+        await exportOneReceipt(id, mode);
         tLoad.close();
-        toast.success(lang === 'th' ? 'ส่งออกรูปใบเสร็จแล้ว' : 'Receipt image exported');
+        toast.success(mode === 'compact'
+          ? (lang === 'th' ? 'ส่งออกรูปใบเสร็จ (กระทัดรัด) แล้ว' : 'Compact receipt image exported')
+          : (lang === 'th' ? 'ส่งออกรูปใบเสร็จแล้ว' : 'Receipt image exported'));
       } catch (e) {
         tLoad.close();
         toast.error(e.message);
+      }
+    }));
+
+    async function captureAllReceiptCanvases(mode = 'full') {
+      const { exportToPngToCanvas } = await import('./exports/index.js');
+      // Export all receipts from the main page. Render the receipts view with
+      // every person visible (so no receipt is missing from the combined output).
+      const prevView = view;
+      const prevFilter = receiptFilter;
+      let switched = false;
+      if (!inSheet) {
+        if (view !== 'receipts' || receiptFilter !== 'all') {
+          view = 'receipts';
+          receiptFilter = 'all';
+          switched = true;
+          document.querySelectorAll('#settle-views .chip').forEach(c => c.classList.toggle('chip-active', c.dataset.view === 'receipts'));
+          renderView();
+        }
+      }
+      const container = document.getElementById('settlement-content') || root;
+      const receipts = [...container.querySelectorAll('.receipt[data-receipt]')];
+      if (!receipts.length) {
+        if (switched) { view = prevView; receiptFilter = prevFilter; renderView(); }
+        throw new Error(th('ไม่พบใบเสร็จที่จะส่งออก', 'No receipts to export'));
+      }
+
+      // Keep the original grid density so we can restore it after capture.
+      const grid = receipts[0]?.closest('.receipt-grid');
+      const wasCompact = !!grid?.classList.contains('is-compact');
+      const wantCompact = mode === 'compact';
+      if (grid) grid.classList.toggle('is-compact', wantCompact);
+
+      const canvases = [];
+      try {
+        for (const receipt of receipts) {
+          // Unfold collapsed rows for detailed exports.
+          const folded = (!wantCompact)
+            ? [...receipt.querySelectorAll('.rcpt-extra[hidden]')]
+            : [];
+          folded.forEach(r => r.removeAttribute('hidden'));
+          const hidden = [...receipt.querySelectorAll('.no-export')];
+          hidden.forEach(x => { x.dataset.prevDisplay = x.style.display; x.style.display = 'none'; });
+          try {
+            canvases.push(await exportToPngToCanvas(receipt));
+          } finally {
+            hidden.forEach(x => { x.style.display = x.dataset.prevDisplay || ''; delete x.dataset.prevDisplay; });
+            folded.forEach(r => r.setAttribute('hidden', ''));
+          }
+        }
+      } finally {
+        if (grid) grid.classList.toggle('is-compact', wasCompact);
+        if (switched) {
+          view = prevView;
+          receiptFilter = prevFilter;
+          document.querySelectorAll('#settle-views .chip').forEach(c => c.classList.toggle('chip-active', c.dataset.view === view));
+          renderView();
+        }
+      }
+      return canvases;
+    }
+
+    queryAll('[data-export-all-receipts]').forEach(btn => btn.addEventListener('click', async () => {
+      const mode = btn.dataset.exportAllReceipts === 'compact' ? 'compact' : 'full';
+      const tLoad = toast.loading(th('กำลังสร้างรูปใบเสร็จทุกคน...', 'Creating all receipt images...'));
+      try {
+        const canvases = await captureAllReceiptCanvases(mode);
+        const { stackCanvases, downloadCanvas } = await import('./exports/index.js');
+        const combined = stackCanvases(canvases, { gap: 32, background: '#eef3fb' });
+        if (!combined) throw new Error(th('ไม่พบใบเสร็จที่จะส่งออก', 'No receipts to export'));
+        const suffix = mode === 'compact' ? '-compact' : '-detailed';
+        downloadCanvas(combined, `settlement-all-${tripId}${suffix}.png`);
+        tLoad.close();
+        toast.success(th(`ส่งออกใบเสร็จทุกคน (${canvases.length} คน) แล้ว`, `Exported ${canvases.length} receipts`));
+      } catch (e) {
+        tLoad.close();
+        toast.error(e.message || String(e));
+      }
+    }));
+
+    queryAll('[data-export-all-receipts-pdf]').forEach(btn => btn.addEventListener('click', async () => {
+      const mode = btn.dataset.exportAllReceiptsPdf === 'compact' ? 'compact' : 'full';
+      const tLoad = toast.loading(th('กำลังสร้าง PDF ใบเสร็จทุกคน...', 'Creating all-receipts PDF...'));
+      try {
+        const canvases = await captureAllReceiptCanvases(mode);
+        const { exportCanvasesToPdf } = await import('./exports/index.js');
+        const suffix = mode === 'compact' ? '-compact' : '';
+        await exportCanvasesToPdf(canvases, `settlement-all-${tripId}${suffix}.pdf`);
+        tLoad.close();
+        toast.success(th(`ส่งออก PDF ใบเสร็จทุกคน (${canvases.length} คน) แล้ว`, `Exported ${canvases.length} receipts as PDF`));
+      } catch (e) {
+        tLoad.close();
+        toast.error(e.message || String(e));
       }
     }));
     const receiptLines = (statement) => [
@@ -10952,9 +11100,15 @@ async function renderSettlement(params) {
         let file = null;
         if (navigator.canShare && exportToPngToCanvas) {
           try {
-            const canvas = await exportToPngToCanvas(`receipt-${statement.memberId}`);
-            const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
-            if (blob) file = new (window.File || Blob)([blob], `settlement-${statement.displayName}.png`, { type: 'image/png' });
+            const receipt = document.getElementById(`receipt-${statement.memberId}`);
+            const restore = prepareReceiptElementForExport(receipt, 'full');
+            try {
+              const canvas = await exportToPngToCanvas(receipt || `receipt-${statement.memberId}`);
+              const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
+              if (blob) file = new (window.File || Blob)([blob], `settlement-${statement.displayName}.png`, { type: 'image/png' });
+            } finally {
+              restore();
+            }
           } catch (e) { console.warn('share image failed', e); }
         }
         tShare.close();
