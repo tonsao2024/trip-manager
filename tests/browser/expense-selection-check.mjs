@@ -85,7 +85,7 @@ try {
     assert(saved.payments.some(p => p.memberId === 'u2'));
     await page.evaluate(() => window.__mobile.goto('#/trip/t1/expenses'));
     await page.waitForSelector('.expense-card[data-expense="e1"]');
-    await toggle('.expense-card[data-expense="e1"]');
+    await toggle('.expense-card[data-expense="e1"] [data-act="edit"]');
     await page.waitForSelector('.expense-sheet #sh-expense-form');
     const dimensions = await page.$eval('.expense-sheet', el => ({ width: el.getBoundingClientRect().width, scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }));
     if (width >= 768) assert(dimensions.width >= Math.min(800, width - 32) && dimensions.width <= width - 32, `desktop popup width: ${JSON.stringify(dimensions)}`);
@@ -105,7 +105,7 @@ try {
     }, { timeout: 10000 });
     await page.waitForFunction(() => !document.querySelector('.expense-sheet'));
     await page.waitForSelector('.expense-card[data-expense="e1"]');
-    await toggle('.expense-card[data-expense="e1"]');
+    await toggle('.expense-card[data-expense="e1"] [data-act="edit"]');
     await page.waitForSelector('.expense-sheet #sh-expense-form');
     await check(editShare, true);
     await check(editPayer, true);

@@ -450,6 +450,38 @@ export async function exportCsvFile(rows, columns, filename) {
   downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), filename);
 }
 
+/** Export the settlement's member-to-member transfer detail as an Excel sheet. */
+export async function exportTransactionsWorkbookFile({ rows = [], trip = null, lang = 'th', filename } = {}) {
+  const XLSX = await loadSheetJS();
+  const th = lang === 'th';
+  const columns = [
+    { key: 'from', th: 'สมาชิกผู้โอน', en: 'Payer', width: 22 },
+    { key: 'to', th: 'สมาชิกผู้รับ', en: 'Recipient', width: 22 },
+    { key: 'transfer', th: 'ยอดที่ต้องโอน (บาท)', en: 'Transfer amount (THB)', width: 20 },
+    { key: 'expense', th: 'รายการรายละเอียด', en: 'Expense detail', width: 32 },
+    { key: 'date', th: 'วันที่รายการ', en: 'Expense date', width: 16 },
+    { key: 'share', th: 'ส่วนที่เกี่ยวข้อง (บาท)', en: 'Related share (THB)', width: 21 },
+    { key: 'bill', th: 'ยอดบิลรวม (บาท)', en: 'Bill total (THB)', width: 18 },
+    { key: 'paidBy', th: 'ผู้จ่ายบิล', en: 'Bill paid by', width: 28 },
+    { key: 'method', th: 'วิธีชำระ', en: 'Payment method', width: 16 },
+    { key: 'currency', th: 'สกุลเงินต้นทาง', en: 'Original currency', width: 16 }
+  ];
+  const header = columns.map(c => th ? c.th : c.en);
+  const body = rows.map(row => columns.map(c => {
+    const value = row?.[c.key] ?? '';
+    return typeof value === 'string' ? sanitizeFormulaCell(value) : value;
+  }));
+  const wb = XLSX.utils.book_new();
+  const ws = aoaToSheet(XLSX, [header, ...body], columns.map(c => ({ width: c.width })));
+  XLSX.utils.book_append_sheet(wb, ws, th ? 'ธุรกรรมที่ต้องทำ' : 'Transactions');
+  const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  const stamp = new Date().toISOString().slice(0, 10);
+  const safeName = (trip?.name || 'trip').replace(/[^\p{L}\p{N}\-_. ]+/gu, '').trim().replace(/\s+/g, '-') || 'trip';
+  const outName = filename || `${safeName}-transactions-${stamp}.xlsx`;
+  downloadBlob(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), outName);
+  return outName;
+}
+
 /** Read any supported spreadsheet/JSON file → { rows, sheetName } */
 export async function readSpreadsheet(file) {
   const ext = (file.name.split('.').pop() || '').toLowerCase();

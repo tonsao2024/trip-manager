@@ -429,7 +429,8 @@ await waitFor(focusedOnPin, { timeout: 3000, label: 'map focused on the tapped p
 check(focusedOnPin(), "map: tapping an itinerary card pans the map to that pin (zoom >= 15)");
 
 // open edit form for the first item (still on the "all days" view)
-const editBtn = qa('.itin-card [data-act="edit"]')[0] || qa('[data-act="edit"]')[0];
+const editBtn = qa('.itin-card').find(card => /ราเมงฮาจิบัง/.test(card.textContent || ''))?.querySelector('[data-act="edit"]')
+  || qa('.itin-card [data-act="edit"]')[0] || qa('[data-act="edit"]')[0];
 if (editBtn) {
   await click(editBtn);
   await waitFor(() => q('#itinerary-form'), { label: 'item form' }).catch(() => {});
@@ -440,6 +441,20 @@ if (editBtn) {
   if (titleInput) {
     const before = titleInput.value;
     check(typeof before === 'string' && before.length > 0, 'itinerary: edit form prefilled with item data');
+    const itemId = editBtn.dataset.id;
+    const itemPath = `trips/t1/itineraryItems/${itemId}`;
+    const originalNotes = fsdb.__dump(itemPath)?.notes || '';
+    const notes = q('#it-notes');
+    if (notes) {
+      const revisedNotes = `${originalNotes} • smoke edit ${Date.now()}`.trim();
+      notes.value = revisedNotes;
+      notes.dispatchEvent(new window.Event('input', { bubbles: true }));
+      submit(q('#itinerary-form'));
+      await waitFor(() => fsdb.__dump(itemPath)?.notes === revisedNotes, { timeout: 6000, label: 'itinerary edit persisted' }).catch(() => {});
+      check(fsdb.__dump(itemPath)?.notes === revisedNotes, 'itinerary: editing and saving updates the existing item document');
+    } else {
+      check(false, 'itinerary: edit form includes notes field for persistence regression test');
+    }
   }
 } else {
   check(false, 'itinerary: edit button found');
@@ -873,9 +888,12 @@ console.log('\n▶ expenses: แก้ไขในป๊อปอัป + ปุ
   const firstCard = q('.expense-card');
   const cardId = firstCard?.dataset.expense;
   await click(firstCard);
-  await waitFor(() => q('#sh-expense-form'), { label: 'expense popup' });
-  check(!!q('.bottom-sheet #sh-expense-form'), 'popup: tapping a row opens the expense form in a sheet');
+  await waitFor(() => q('[data-expense-readonly]'), { label: 'read-only expense details' });
+  check(!!q('.bottom-sheet [data-expense-readonly]'), 'popup: tapping a row opens read-only expense details');
+  check(!q('#sh-expense-form') && !!q('#expense-detail-edit'), 'popup: editing is behind an explicit Edit button');
   check(window.location.hash === hashBefore, 'popup: the route does not change (no page jump)');
+  await click('#expense-detail-edit');
+  await waitFor(() => q('#sh-expense-form'), { label: 'editable expense popup' });
   check(!!q('#sh-expense-form .form-submit-row #sh-save'), 'popup: the save button sits in the floating action row');
   check(!!q('#sh-delete'), 'popup: editing from the list can also delete the expense');
 
@@ -3154,28 +3172,44 @@ console.log('\n▶ v18.2 — สรุปการโอน / โหมดกร
     check(failedClosed, 'settlement: an unreadable transfer history does not silently produce a wrong balance');
   }
 
-  // Every receipt side and the transfer breakdown must retain an exact link to
-  // the expense that produced the debt, and that link must open the editor.
+  // Receipt rows open a read-only detail sheet first; the edit sheet is an explicit second step.
   await click('#settle-views [data-view="receipts"]');
   await waitFor(() => q('#receipt-u2') && q('#tx-list'), { timeout: 8000, label: 'receipts and transaction list' }).catch(() => {});
-  const expenseHref = `#/trip/t1/expenses/add?id=${remoteExpenseId}`;
-  check(!!q(`#receipt-u2 [data-receipt-section="received"] .rcpt-open[href="${expenseHref}"]`),
-    'settlement: the payer receipt links its paid item to the exact expense');
-  check(!!q(`#receipt-u1 [data-receipt-section="deduct"] .rcpt-open[href="${expenseHref}"]`),
-    'settlement: the debtor receipt links their share to the same expense');
+  const inspectSelector = `[data-inspect-expense="${remoteExpenseId}"]`;
+  check(!!q('[data-export-transactions]'), 'settlement: the remaining transfers have an Excel export action');
+  if (q('[data-export-transactions]')) {
+    const oldCreateObjectURL = window.URL.createObjectURL;
+    const oldAnchorClick = window.HTMLAnchorElement.prototype.click;
+    let downloadedBlob = null;
+    let downloadedName = '';
+    window.URL.createObjectURL = blob => { downloadedBlob = blob; return 'blob:tx-export-test'; };
+    window.HTMLAnchorElement.prototype.click = function () { downloadedName = this.download; };
+    await click('[data-export-transactions]');
+    await waitFor(() => downloadedName, { timeout: 8000, label: 'transaction Excel download' }).catch(() => {});
+    check(downloadedName.endsWith('-transactions-' + new Date().toISOString().slice(0, 10) + '.xlsx') && downloadedBlob?.size > 0,
+      'settlement: the Excel action downloads a non-empty .xlsx workbook');
+    window.URL.createObjectURL = oldCreateObjectURL;
+    window.HTMLAnchorElement.prototype.click = oldAnchorClick;
+  }
+  check(!!q(`#receipt-u2 [data-receipt-section="received"] ${inspectSelector}`),
+    'settlement: the payer receipt exposes the exact expense for inspection');
+  check(!!q(`#receipt-u1 [data-receipt-section="deduct"] ${inspectSelector}`),
+    'settlement: the debtor receipt exposes the same expense for inspection');
   const memberTransferRow = qa('#tx-list .tx-row').find(row => row.querySelector('[data-settle-to="u2"]'));
-  const sourceExpenseLink = memberTransferRow?.querySelector(`details.tx-details .rcpt-open[href="${expenseHref}"]`);
-  check(!!sourceExpenseLink, 'settlement: the transaction breakdown links the reimbursement back to its source expense');
+  const sourceExpenseLink = memberTransferRow?.querySelector(`details.tx-details ${inspectSelector}`);
+  check(!!sourceExpenseLink, 'settlement: the transaction breakdown identifies its source expense');
   if (sourceExpenseLink) {
     sourceExpenseLink.closest('details').open = true;
-    check(sourceExpenseLink.getAttribute('href') === expenseHref, 'settlement: the source link routes to the exact expense id');
-    // goto() dispatches hashchange in jsdom exactly as a browser navigation does.
-    await goto(sourceExpenseLink.getAttribute('href'));
-    await waitFor(() => q('#expense-form'), { timeout: 8000, label: 'linked expense editor' }).catch(() => {});
-    check(q('#ex-title')?.value === remoteExpense.title, 'settlement: following a source link opens the matching expense editor');
-    await goto('#/trip/t1/settlement');
-    await waitFor(() => q('#settle-views'), { label: 'return to settlement' });
-    await waitFor(() => q('#settle-net .net-chip[data-settle-person="u2"]'), { timeout: 8000, label: 'settlement after linked expense' }).catch(() => {});
+    const hashBeforeInspect = window.location.hash;
+    await click(sourceExpenseLink);
+    await waitFor(() => q('[data-expense-readonly]'), { timeout: 5000, label: 'settlement expense details' }).catch(() => {});
+    check(window.location.hash === hashBeforeInspect, 'settlement: inspecting an expense keeps the current page');
+    check(!!q('#expense-detail-edit'), 'settlement: the read-only detail sheet offers an explicit Edit action');
+    await click('#expense-detail-edit');
+    await waitFor(() => q('#sh-expense-form'), { timeout: 8000, label: 'linked expense editor sheet' }).catch(() => {});
+    check(q('#sh-ex-title')?.value === remoteExpense.title, 'settlement: explicit Edit opens the matching expense in a popup');
+    await click('#sh-cancel');
+    await waitFor(() => !q('.bottom-sheet'), { label: 'expense editor closed' }).catch(() => {});
   }
 
   // ---- 3) an average per person wherever a total is shown ----

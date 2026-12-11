@@ -2397,7 +2397,7 @@ body:has(#expense-form .form-submit-row) .back-to-top {
 .card-summary-sheet-total > b { font-size: 20px; font-weight: 600; color: var(--text-strong); font-variant-numeric: tabular-nums; }
 .card-summary-sheet-total > i { flex: 0 0 100%; font-size: 12px; font-style: normal; color: var(--text-tertiary); }
 .card-summary-items { display: flex; flex-direction: column; gap: 6px; max-height: 46vh; overflow-y: auto; }
-.card-summary-item { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); text-decoration: none; color: var(--text); }
+.card-summary-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); text-align: left; font: inherit; cursor: pointer; text-decoration: none; color: var(--text); }
 .card-summary-item:hover { background: var(--surface-2); text-decoration: none; }
 .card-summary-item-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1 1 auto; }
 .card-summary-item-title { font-size: 13px; font-weight: 500; color: var(--text-strong); overflow-wrap: anywhere; }

@@ -5190,8 +5190,17 @@ function renderDashboardData({ tripId, trip, expenses, members, transfers = [], 
     }));
     // Expense rows inside a popup jump straight to that expense.
     sheet.sheet.querySelectorAll('[data-pop-exp]').forEach(btn => btn.addEventListener('click', () => {
+      const expense = originalExpenses.find(x => x.id === btn.dataset.popExp);
       sheet.close();
-      location.hash = `#/trip/${tripId}/expenses/add?id=${btn.dataset.popExp}`;
+      if (!expense) return;
+      openExpenseReadOnlySheet({
+        expense, tripId, trip, members, lang, canEdit: perms.canEditExpense,
+        onEdit: () => openExpenseSheet({
+          tripId, trip, members, items: items || [], lang,
+          expense, expenseRates: originalExpenses,
+          onSaved: () => renderDashboard(params)
+        })
+      });
     }));
     return sheet;
   }
@@ -5397,25 +5406,17 @@ function renderDashboardData({ tripId, trip, expenses, members, transfers = [], 
     });
   }));
 
-  // Recent expenses → full inspection before jumping to edit.
+  // Recent expense rows inspect in place; only the Edit action opens a form.
   document.querySelectorAll('#recent-expenses [data-expense]').forEach(btn => btn.addEventListener('click', () => {
     const e = originalExpenses.find(x => x.id === btn.dataset.expense);
-    if (!e) { location.hash = `#/trip/${tripId}/expenses`; return; }
-    const payers = expensePayments(e).map(p => `${membersMap[p.memberId]?.displayName || p.memberId} • ${formatCurrency(p.amountMinor, e.currency || currency)}`);
-    const shared = (e.allocations || []).map(a => membersMap[a.memberId]?.displayName || a.memberId).filter(Boolean);
-    openDashPopup({
-      icon: categoryIcon(e.category), title: e.title || th('ค่าใช้จ่าย', 'Expense'),
-      subtitle: `${escapeHtml(categoryLabel(e.category, lang))} • ${escapeHtml(shortDay(e.date))}${e.isEstimated ? ` • ${th('ประมาณการ','estimated')}` : ''}`,
-      body: `<div class="dash-pop-card">
-          ${dashRow(th('ยอดสุทธิ','Net'), escapeHtml(formatCurrency(e.netTotalMinor || 0, e.currency || currency)))}
-          ${payers.length ? dashRow(th('ผู้จ่าย','Paid by'), escapeHtml(payers.join(' · '))) : ''}
-          ${shared.length ? dashRow(`${th('หารกัน','Split')} (${shared.length})`, escapeHtml(shared.slice(0, 6).join(', ')) + (shared.length > 6 ? ` +${shared.length - 6}` : '')) : ''}
-          ${e.note ? dashRow(th('โน้ต','Note'), escapeHtml(String(e.note).slice(0, 120))) : ''}
-        </div>`,
-      links: [
-        { label: th('แก้ไขรายการ', 'Edit this expense'), hash: `#/trip/${tripId}/expenses/add?id=${e.id}`, icon: 'pencil', primary: true },
-        { label: th('ดูค่าใช้จ่ายทั้งหมด', 'View all expenses'), hash: `#/trip/${tripId}/expenses`, icon: 'wallet' }
-      ]
+    if (!e) return;
+    openExpenseReadOnlySheet({
+      expense: e, tripId, trip, members, lang, canEdit: perms.canEditExpense,
+      onEdit: () => openExpenseSheet({
+        tripId, trip, members, items: items || [], lang,
+        expense: e, expenseRates: originalExpenses,
+        onSaved: () => renderDashboard(params)
+      })
     });
   }));
 
@@ -7362,7 +7363,11 @@ async function renderItinerary(params) {
           catch (err) { console.warn('[Itinerary] reschedule failed', err?.message); }
         }
         tLoad.close();
-        toast.success(isEdit ? th('บันทึกการแก้ไขแล้ว','Saved') : th('เพิ่มสถานที่แล้ว','Place added'));
+        if (saved?.syncError) {
+          toast.warning(th('บันทึกแผนแล้ว แต่ซิงก์ค่าใช้จ่ายประมาณการไม่สำเร็จ — กรุณาตรวจสอบสิทธิ์และลองอีกครั้ง', 'Itinerary saved, but the estimated expense could not be synced — check permissions and try again'));
+        } else {
+          toast.success(isEdit ? th('บันทึกการแก้ไขแล้ว','Saved') : th('เพิ่มสถานที่แล้ว','Place added'));
+        }
         if (!isEdit) confetti({ y: 160 });
         sheet.close();
         loadItems();
@@ -7532,6 +7537,51 @@ async function renderItinerary(params) {
 }
 
 const EXPENSE_CATS = EXPENSE_CATEGORIES;   // built-ins (kept for Excel/legacy paths)
+
+/** A saved expense opens as an inspection sheet; editing is always explicit. */
+function openExpenseReadOnlySheet({ expense, tripId, trip = null, members = [], lang = getLang(), canEdit = false, onEdit = null } = {}) {
+  if (!expense) return null;
+  const th = (a, b) => lang === 'th' ? a : b;
+  const currency = expense.currency || trip?.baseCurrency || 'THB';
+  const payers = expensePayments(expense).map(p => {
+    const name = members.find(m => m.id === p.memberId)?.displayName || p.memberId;
+    return `${name} • ${formatCurrency(p.amountMinor || 0, currency)}`;
+  });
+  const shared = (expense.allocations || []).map(a => {
+    const name = members.find(m => m.id === a.memberId)?.displayName || a.memberId;
+    return `${name}${a.amountMinor != null ? ` • ${formatCurrency(a.amountMinor, currency)}` : ''}`;
+  });
+  const rows = [
+    [th('วันที่','Date'), shortDay(expense.date)],
+    [th('หมวดหมู่','Category'), categoryLabel(expense.category, lang)],
+    [th('ยอดสุทธิ','Net total'), formatCurrency(expense.netTotalMinor || 0, currency)],
+    [th('ผู้จ่าย','Paid by'), payers.join(' · ')],
+    [th('ผู้ร่วมรับผิดชอบ','Shared with'), shared.join(' · ')],
+    [th('วิธีชำระ','Payment'), expense.paymentMethod === 'card' ? th('บัตร','Card') : expense.paymentMethod === 'transfer' ? th('โอน','Transfer') : th('เงินสด','Cash')],
+    expense.description ? [th('รายละเอียด','Description'), expense.description] : null,
+    expense.note ? [th('โน้ต','Note'), expense.note] : null
+  ].filter(Boolean);
+  const sheet = showBottomSheet(`
+    <div class="space-y-4" data-expense-readonly>
+      <div class="flex items-start gap-3">
+        <div class="row-icon">${icon(categoryIcon(expense.category), 'w-5 h-5')}</div>
+        <div class="min-w-0 flex-1">
+          <h3 class="font-semibold text-base leading-tight">${escapeHtml(expense.title || th('ค่าใช้จ่าย','Expense'))}</h3>
+          <p class="text-xs text-[var(--text-secondary)] mt-1">${th('ดูรายละเอียดอย่างเดียว','Read-only details')}</p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" data-expense-detail-close aria-label="${th('ปิด','Close')}">${icon('x','w-4 h-4')}</button>
+      </div>
+      <div class="dash-pop-card">${rows.map(([label, value]) => `<div class="dash-pop-kv"><span>${escapeHtml(String(label))}</span><b>${escapeHtml(String(value || '—'))}</b></div>`).join('')}</div>
+      ${canEdit ? `<button type="button" id="expense-detail-edit" class="btn btn-primary w-full">${icon('pencil','w-4 h-4')} ${th('แก้ไขรายการ','Edit expense')}</button>` : ''}
+    </div>`);
+  queueIcons();
+  sheet.sheet.querySelector('[data-expense-detail-close]')?.addEventListener('click', () => sheet.close());
+  sheet.sheet.querySelector('#expense-detail-edit')?.addEventListener('click', () => {
+    sheet.close();
+    if (typeof onEdit === 'function') onEdit();
+  });
+  return sheet;
+}
 
 /* ================================================================== *
  * Expenses — list (edit / delete / filter / Excel)
@@ -8216,18 +8266,23 @@ async function renderExpenses(params) {
     }));
     listEl.querySelectorAll('[data-expense]').forEach(card => card.addEventListener('click', (ev) => {
       if (ev.target.closest('[data-act]') || ev.target.closest('[data-comment]')) return;
-      openExpenseFromList(card.dataset.expense);
+      openExpenseDetailsFromList(card.dataset.expense);
     }));
     queueIcons();
     initReveal(listEl);
   }
 
-  /**
-   * v22 (requested): editing a row happens in place. Tapping an expense card — or
-   * its pencil — opens the very same form the full page uses, in a popup over the
-   * list, instead of jumping to another page (“อยากให้เป็น Popup แทนการเด้งเปลี่ยน
-   * หน้า”). Saving/deleting refreshes the list, the day groups and the KPIs here.
-   */
+  /** Opening a saved row is inspection-only; edits require the explicit button. */
+  function openExpenseDetailsFromList(id) {
+    const expense = allLoaded.find(e => e.id === id);
+    if (!expense) return;
+    openExpenseReadOnlySheet({
+      expense, tripId, trip, members, lang, canEdit: perms.canEditExpense,
+      onEdit: () => openExpenseFromList(id)
+    });
+  }
+
+  /** The explicit Edit action opens the same full form in a popup over the list. */
   function openExpenseFromList(id) {
     const expense = allLoaded.find(e => e.id === id);
     if (!expense) return;
@@ -9498,7 +9553,7 @@ async function renderExpenseAdd(params) {
 
       // Linked place → keep the plan's estimate in step with the money book, so
       // the same cost never reads differently on the two screens.
-      await syncPlanEstimateFromExpense(tripId, payload, savedId);
+      const planEstimateSynced = await syncPlanEstimateFromExpense(tripId, payload, savedId);
       await linkBookingToExpense(tripId, payload, savedId);
 
       // The audit entry is written after the local bookkeeping above, so a slow
@@ -9540,7 +9595,11 @@ async function renderExpenseAdd(params) {
           await updateExpense(tripId, savedId, { receiptImage: '', receiptStorage: 'none' }, currentUser.uid, me);
         } catch (e) { console.warn('clear receipt failed', e?.message); }
       }
-      toast.success(isEdit ? th('บันทึกการแก้ไขแล้ว', 'Saved') : th('บันทึกค่าใช้จ่ายแล้ว', 'Expense saved'));
+      if (!planEstimateSynced) {
+        toast.warning(th('บันทึกค่าใช้จ่ายแล้ว แต่แผนเดินทางซิงก์ไม่สำเร็จ', 'Expense saved, but the itinerary estimate could not be synced'));
+      } else {
+        toast.success(isEdit ? th('บันทึกการแก้ไขแล้ว', 'Saved') : th('บันทึกค่าใช้จ่ายแล้ว', 'Expense saved'));
+      }
       if (!isEdit) confetti({ y: 150 });
       // Only step back to the list if the form is still on screen: a save that
       // finishes late (log/photo upload) must not yank the user off another page.
@@ -9679,7 +9738,7 @@ async function openExpenseSheet({
       else savedId = await addExpense(tripId, payload, currentUser.uid, me);
       if (payload.cardName) rememberCard(tripId, payload.cardName);
       // The linked place keeps the same numbers as the money book.
-      await syncPlanEstimateFromExpense(tripId, payload, savedId);
+      const planEstimateSynced = await syncPlanEstimateFromExpense(tripId, payload, savedId);
       await linkBookingToExpense(tripId, payload, savedId);
       await logActivity(tripId, {
         type: editing ? 'expense.update' : 'expense.create',
@@ -9702,11 +9761,15 @@ async function openExpenseSheet({
       form.clearPendingReceipt();
       tLoad.close();
       sheet.close();
-      toast.success(editing
-        ? th('บันทึกการแก้ไขแล้ว','Saved')
-        : copyMode ? th('สร้างรายการทำซ้ำแล้ว','Duplicate expense created')
-          : item ? th('บันทึกค่าใช้จ่ายแล้ว — แผนอัปเดตตาม','Expense saved — the plan follows')
-            : th('บันทึกค่าใช้จ่ายแล้ว','Expense saved'));
+      if (!planEstimateSynced) {
+        toast.warning(th('บันทึกค่าใช้จ่ายแล้ว แต่แผนเดินทางซิงก์ไม่สำเร็จ', 'Expense saved, but the itinerary estimate could not be synced'));
+      } else {
+        toast.success(editing
+          ? th('บันทึกการแก้ไขแล้ว','Saved')
+          : copyMode ? th('สร้างรายการทำซ้ำแล้ว','Duplicate expense created')
+            : item ? th('บันทึกค่าใช้จ่ายแล้ว — แผนอัปเดตตาม','Expense saved — the plan follows')
+              : th('บันทึกค่าใช้จ่ายแล้ว','Expense saved'));
+      }
       if (!editing) confetti({ y: 150 });
       onSaved?.(savedId, payload);
     } catch (err) {
@@ -9874,7 +9937,7 @@ async function bookingToExpense({ tripId, trip, members = [], lang = 'th', booki
  */
 async function syncPlanEstimateFromExpense(tripId, payload, expenseId, itemId = null) {
   const target = itemId || payload?.itineraryItemId;
-  if (!target || !expenseId) return;
+  if (!target || !expenseId) return true;
   try {
     const dec = getCurrencyDecimals(payload.currency || 'THB');
     await updateItineraryItem(tripId, target, {
@@ -9886,8 +9949,10 @@ async function syncPlanEstimateFromExpense(tripId, payload, expenseId, itemId = 
       estimateShareWith: (payload.allocations || []).map(a => a.memberId),
       estimateAutoAdd: true
     }, currentUser.uid);
+    return true;
   } catch (err) {
     console.warn('[Plan] estimate sync failed', err?.message);
+    return false;
   }
 }
 
@@ -9961,8 +10026,8 @@ async function renderSettlement(params) {
     const name = escapeHtml(state.membersMap[p.memberId]?.displayName || p.memberId);
     return p.amountMinor == null ? name : `${name} <b>${money(p.amountMinor)}</b>`;
   }).join(' • ');
-  /** Every item links to its expense (the same editor the expenses page opens). */
-  const expenseLink = (i) => `<a class="rcpt-open" href="#/trip/${escapeHtml(tripId)}/expenses/add?id=${encodeURIComponent(i.expenseId)}" title="${th('เปิดรายการนี้','Open this expense')}">${escapeHtml(i.title || '')}${icon('arrow-up-right', 'w-2.5 h-2.5')}</a>`;
+  /** Receipt rows inspect first; the edit form opens only after an explicit tap. */
+  const expenseLink = (i) => `<button type="button" class="rcpt-open" data-inspect-expense="${escapeHtml(i.expenseId)}" title="${th('ดูรายละเอียด','View details')}">${escapeHtml(i.title || '')}${icon('chevron-right', 'w-2.5 h-2.5')}</button>`;
 
   function memberHeader(m, { withAvatar = true } = {}) {
     const isMe = m.memberId === currentUser.uid;
@@ -10401,6 +10466,7 @@ async function renderSettlement(params) {
         <h4 class="font-semibold text-sm flex items-center gap-2">${t('transactions')}
           <span class="badge badge-planned text-xs">${state.transactions.length} ${th('รายการโอน','transfers')}</span></h4>
         <div class="btn-row no-export">
+          <button class="btn btn-secondary btn-sm tx-tool-btn" data-export-transactions type="button">${icon('file-spreadsheet', 'w-3.5 h-3.5')} ${th('ส่งออก Excel','Export Excel')}</button>
           <button class="btn btn-ghost btn-sm tx-tool-btn" data-tx-toggle="open" type="button">${icon('unfold-vertical', 'w-3.5 h-3.5')} ${th('ขยายทั้งหมด','Expand all')}</button>
           <button class="btn btn-ghost btn-sm tx-tool-btn" data-tx-toggle="close" type="button">${icon('fold-vertical', 'w-3.5 h-3.5')} ${th('ย่อทั้งหมด','Collapse all')}</button>
         </div>
@@ -10557,14 +10623,14 @@ async function renderSettlement(params) {
         </div>
         <div class="card-summary-items">
           ${card.items.length ? card.items.map(it => `
-            <a class="card-summary-item" href="#/trip/${escapeHtml(tripId)}/expenses/add?id=${encodeURIComponent(it.expenseId)}">
+            <button type="button" class="card-summary-item" data-inspect-expense="${escapeHtml(it.expenseId)}">
               <span class="card-summary-item-main">
                 <span class="card-summary-item-title">${escapeHtml(it.title || '')}${it.estimated ? ` <span class="badge badge-skipped text-xs">${th('ประมาณการ','est.')}</span>` : ''}</span>
                 <span class="card-summary-item-meta">${escapeHtml(shortDay(it.date))} • ${escapeHtml(categoryLabel(it.category, lang))}${(it.payerNames || []).length ? ` • ${th('จ่ายโดย','paid by')} ${escapeHtml(it.payerNames.join(', '))}` : ''}</span>
               </span>
               <span class="card-summary-item-amount">${money(it.amountMinor)}</span>
               ${icon('chevron-right', 'w-3.5 h-3.5')}
-            </a>`).join('') : `<p class="text-xs text-[var(--text-secondary)]">${th('ยังไม่มีรายการบนบัตรนี้','No items on this card yet')}</p>`}
+            </button>`).join('') : `<p class="text-xs text-[var(--text-secondary)]">${th('ยังไม่มีรายการบนบัตรนี้','No items on this card yet')}</p>`}
         </div>
         <p class="text-xs text-[var(--text-tertiary)]">${th('กดรายการเพื่อเปิดค่าใช้จ่ายนั้น','Tap an item to open the expense')}</p>
         <div class="btn-row">
@@ -10575,6 +10641,16 @@ async function renderSettlement(params) {
     `);
     queueIcons();
     sheet.sheet.querySelectorAll('[data-cs-close]').forEach(btn => btn.addEventListener('click', () => sheet.close()));
+    sheet.sheet.querySelectorAll('[data-inspect-expense]').forEach(btn => btn.addEventListener('click', () => {
+      const expense = state.expenses.find(e => e.id === btn.dataset.inspectExpense);
+      if (!expense) return;
+      sheet.close();
+      openExpenseReadOnlySheet({
+        expense, tripId, trip, members: state.members, lang, canEdit: canPay,
+        onEdit: () => openExpenseSheet({ tripId, trip, members: state.members, items: [], lang,
+          expense, expenseRates: state.expenses, onSaved: () => load() })
+      });
+    }));
   }
 
   /**
@@ -10694,6 +10770,57 @@ async function renderSettlement(params) {
 
   function bindReceiptActions(root = document, { inSheet = false } = {}) {
     const queryAll = (selector) => root.querySelectorAll(selector);
+    queryAll('[data-inspect-expense]').forEach(btn => btn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const expense = state.expenses.find(e => e.id === btn.dataset.inspectExpense);
+      if (!expense) return;
+      openExpenseReadOnlySheet({
+        expense, tripId, trip, members: state.members, lang, canEdit: canPay,
+        onEdit: () => openExpenseSheet({
+          tripId, trip, members: state.members, items: [], lang,
+          expense, expenseRates: state.expenses,
+          onSaved: () => load()
+        })
+      });
+    }));
+    queryAll('[data-export-transactions]').forEach(btn => btn.addEventListener('click', async () => {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      const tLoad = toast.loading(th('กำลังสร้างไฟล์ Excel...', 'Preparing Excel file...'));
+      try {
+        const rows = [];
+        for (const tx of state.transactions) {
+          const sources = transactionSources(tx, state.expenses);
+          const from = state.membersMap[tx.from]?.displayName || tx.from;
+          const to = state.membersMap[tx.to]?.displayName || tx.to;
+          if (!sources.length) {
+            rows.push({ from, to, transfer: fromMinor(tx.amountMinor || 0, 2) });
+            continue;
+          }
+          sources.forEach((source, sourceIndex) => {
+            const payers = (source.payers || []).map(p => state.membersMap[p.memberId]?.displayName || p.memberId).join(', ');
+            rows.push({
+              from, to,
+              transfer: sourceIndex === 0 ? fromMinor(tx.amountMinor || 0, 2) : '',
+              expense: source.title,
+              date: source.date,
+              share: fromMinor(source.amountMinor || 0, 2),
+              bill: fromMinor(source.totalMinor || 0, 2),
+              paidBy: payers,
+              method: methodLabel(source.method),
+              currency: source.currency || 'THB'
+            });
+          });
+        }
+        const { exportTransactionsWorkbookFile } = await loadExcel();
+        await exportTransactionsWorkbookFile({ rows, trip, lang });
+        tLoad.close();
+        toast.success(th('ดาวน์โหลดไฟล์ Excel แล้ว', 'Excel file downloaded'));
+      } catch (err) {
+        tLoad.close();
+        toast.error(err?.message || String(err));
+      } finally { btn.disabled = false; }
+    }));
     // Summary taps go straight to an itemized receipt; there is no extra
     // recipient/payer summary screen between the transfer and its expenses.
     queryAll('[data-settle-person]').forEach(el => el.addEventListener('click', (e) => {
@@ -10751,7 +10878,13 @@ async function renderSettlement(params) {
 
     // "ระบุผู้จ่าย" for items nobody hosts yet → the expense editor.
     queryAll('[data-assign-payer]').forEach(btn => btn.addEventListener('click', () => {
-      location.hash = `#/trip/${tripId}/expenses/add?id=${encodeURIComponent(btn.dataset.assignPayer)}`;
+      const expense = state.expenses.find(e => e.id === btn.dataset.assignPayer);
+      if (!expense) return;
+      openExpenseSheet({
+        tripId, trip, members: state.members, items: [], lang,
+        expense, expenseRates: state.expenses,
+        onSaved: () => load()
+      });
     }));
 
     // ทักท้วง/แสดงความเห็นบนรายการในใบเสร็จได้เลย
@@ -16449,7 +16582,7 @@ async function renderBookings(params) {
                     ${sanitizeUrl(r.url) ? `<a class="btn btn-ghost btn-sm text-xs" style="min-height:32px;padding:4px 8px;" href="${escapeHtml(sanitizeUrl(r.url))}" target="_blank" rel="noopener noreferrer">${icon('external-link', 'w-3.5 h-3.5')} ${th('เปิดลิงก์','Open link')}</a>` : ''}
                     ${r.address ? `<a class="btn btn-ghost btn-sm text-xs" style="min-height:32px;padding:4px 8px;" href="${escapeHtml(googleMapsPlaceUrl(r.address, r.coordinates))}" target="_blank" rel="noopener">${icon('navigation', 'w-3.5 h-3.5')} ${th('แผนที่','Map')}</a>` : ''}
                     ${r.phone ? `<a class="btn btn-ghost btn-sm text-xs" style="min-height:32px;padding:4px 8px;" href="tel:${escapeHtml(String(r.phone).replace(/[^\d+#*,;]/g, ''))}">${icon('phone', 'w-3.5 h-3.5')} ${escapeHtml(r.phone)}</a>` : ''}
-                    ${r.expenseId ? `<a class="badge badge-completed text-xs" href="#/trip/${tripId}/expenses/add?id=${escapeHtml(r.expenseId)}">${icon('receipt', 'w-2.5 h-2.5')} ${th('อยู่ในค่าใช้จ่าย', 'In expenses')}</a>` : (Number(r.costMinor) > 0 ? `<button class="btn btn-ghost btn-sm text-xs" style="min-height:32px;padding:4px 8px;" data-act="expense" data-id="${escapeHtml(r.id)}">${icon('receipt', 'w-3.5 h-3.5')} ${th('เพิ่มเป็นค่าใช้จ่าย', 'Add as expense')}</button>` : '')}
+                    ${r.expenseId ? `<button type="button" class="badge badge-completed text-xs" data-inspect-booking-expense="${escapeHtml(r.expenseId)}">${icon('receipt', 'w-2.5 h-2.5')} ${th('อยู่ในค่าใช้จ่าย', 'In expenses')}</button>` : (Number(r.costMinor) > 0 ? `<button class="btn btn-ghost btn-sm text-xs" style="min-height:32px;padding:4px 8px;" data-act="expense" data-id="${escapeHtml(r.id)}">${icon('receipt', 'w-3.5 h-3.5')} ${th('เพิ่มเป็นค่าใช้จ่าย', 'Add as expense')}</button>` : '')}
               ${!r.linkedItemId ? `<button class="btn btn-secondary btn-sm text-xs" style="min-height:32px;padding:4px 8px;" data-act="plan" data-id="${r.id}">${icon('calendar-plus', 'w-3.5 h-3.5')} ${t('addToPlan')}</button>` : ''}
                     <button class="icon-btn" data-act="edit" data-id="${r.id}" title="${t('edit')}">${icon('pencil', 'w-3.5 h-3.5')}</button>
                     <button class="icon-btn icon-btn-danger" data-act="delete" data-id="${r.id}" title="${t('delete')}">${icon('trash-2', 'w-3.5 h-3.5')}</button>
@@ -16643,6 +16776,21 @@ async function renderBookings(params) {
     container?.addEventListener('click', async (e) => {
       const copyBtn = e.target.closest('[data-copy]');
       if (copyBtn) { copyToClipboard(copyBtn.dataset.copy); return; }
+      const inspectExpense = e.target.closest('[data-inspect-booking-expense]');
+      if (inspectExpense) {
+        e.stopPropagation();
+        const expense = await getExpense(tripId, inspectExpense.dataset.inspectBookingExpense).catch(() => null);
+        if (!expense) return toast.error(th('ไม่พบรายการค่าใช้จ่าย','Expense not found'));
+        const perms = await resolvePermsCached(tripId, trip).catch(() => ({ canEditExpense: false }));
+        openExpenseReadOnlySheet({
+          expense, tripId, trip, members, lang, canEdit: !!perms?.canEditExpense,
+          onEdit: () => openExpenseSheet({
+            tripId, trip, members, items: [], lang, expense, allowDelete: false,
+            onSaved: () => renderBookings(params)
+          })
+        });
+        return;
+      }
       const btn = e.target.closest('[data-act]');
       if (!btn) return;
       const r = reservations.find(x => x.id === btn.dataset.id);

@@ -407,15 +407,18 @@ async function saveItineraryItemInner(tripId, data, userId, itemId = null, { tri
     id = await addItineraryItem(tripId, data, userId);
   }
   let expenseId = null;
+  let syncError = null;
   try {
     expenseId = await syncItineraryExpense(tripId, { ...data, id }, { userId, trip, members, remove: data.estimateAutoAdd === false || !(Number(data.estimateAmount) > 0) });
     if (expenseId) {
-      try { await updateDoc(doc(db, `trips/${tripId}/itineraryItems`, id), { expenseId, updatedAt: serverTimestamp() }); } catch {}
+      try { await updateDoc(doc(db, `trips/${tripId}/itineraryItems`, id), { expenseId, updatedAt: serverTimestamp() }); }
+      catch (e) { throw new Error(`Could not link the estimate to the itinerary: ${e?.message || e}`); }
     }
   } catch (e) {
-    console.warn('[Itinerary] estimate sync failed', e?.message);
+    syncError = e?.message || String(e);
+    console.warn('[Itinerary] estimate sync failed', syncError);
   }
-  return { id, expenseId };
+  return { id, expenseId, syncError };
 }
 
 async function batchUpdateScheduleInner(tripId, items, userId) {
