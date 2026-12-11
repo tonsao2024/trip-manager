@@ -59,6 +59,29 @@ export function testScheduling() {
   assert(dayjs(r3[2].startAt).isSame(dayjs(base).add(115, 'minute')), 'chaining continues through it');
   console.log('✓ chaining still works on timed days');
 
+  // Editing a non-first stop's start time: the edited stop must keep the time
+  // the user typed, and only the stops AFTER it are re-chained. (Regression:
+  // rescheduleDay used to overwrite the edited stop's startAt with the value
+  // chained from the previous stop, so the save appeared to do nothing.)
+  const edited = [
+    { id: 'e1', order: 0, startAt: base, durationMinutes: 60, travelToNextMinutes: 15 },
+    { id: 'e2', order: 1, startAt: new Date('2027-01-17T11:00:00'), durationMinutes: 30, travelToNextMinutes: 10 }, // user moved this to 11:00
+    { id: 'e3', order: 2, startAt: new Date('2027-01-17T10:55:00'), durationMinutes: 45, travelToNextMinutes: 0 }
+  ];
+  const r4 = recalculateSchedule(edited, 'e2', {});
+  assert(dayjs(r4[0].startAt).isSame(dayjs(base)), 'previous stop is untouched');
+  assert(dayjs(r4[1].startAt).isSame(dayjs('2027-01-17T11:00:00')), 'edited stop keeps the start time the user typed');
+  assert(dayjs(r4[1].endAt).isSame(dayjs('2027-01-17T11:30:00')), 'edited stop endAt is recalculated from its own start');
+  assert(dayjs(r4[2].startAt).isSame(dayjs('2027-01-17T11:40:00')), 'next stop chains from the edited stop (11:00 + 30m + 10m travel)');
+  assert(dayjs(r4[2].endAt).isSame(dayjs('2027-01-17T12:25:00')), 'next stop endAt follows');
+  console.log('✓ editing a non-first stop keeps its start time');
+
+  // Explicit newStartAt on a non-first stop must also win over the chained value.
+  const r5 = recalculateSchedule(items, '2', { newStartAt: new Date('2027-01-17T11:00:00') });
+  assert(dayjs(r5[1].startAt).isSame(dayjs('2027-01-17T11:00:00')), 'newStartAt is kept for a non-first stop');
+  assert(dayjs(r5[2].startAt).isSame(dayjs('2027-01-17T11:40:00')), 'following stops chain from the explicit new start');
+  console.log('✓ newStartAt respected for non-first stop');
+
   console.log('All scheduling tests passed');
 }
 
