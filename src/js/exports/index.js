@@ -19,7 +19,7 @@ import {
   buildPlainClone, findModernColors, injectPlainPseudoSheet
 } from '../utils/colors.js';
 
-function downloadCanvas(canvas, filename) {
+export function downloadCanvas(canvas, filename) {
   const link = document.createElement('a');
   link.download = filename;
   link.href = canvas.toDataURL('image/png');
@@ -27,6 +27,33 @@ function downloadCanvas(canvas, filename) {
   document.body.appendChild(link);
   link.click();
   link.remove();
+}
+
+export function stackCanvases(canvases, { gap = 48, background = '#eef3fb' } = {}) {
+  const list = (canvases || []).filter(Boolean);
+  if (!list.length) return null;
+  if (list.length === 1) return list[0];
+  const width = Math.max(...list.map(c => c.width));
+  const totalHeight = list.reduce((sum, c) => sum + c.height, 0) + gap * (list.length - 1);
+  // Keep within common browser canvas limits.
+  const MAX = 16000;
+  const scale = Math.min(1, MAX / Math.max(width, 1), MAX / Math.max(totalHeight, 1));
+  const out = document.createElement('canvas');
+  out.width = Math.max(1, Math.round(width * scale));
+  out.height = Math.max(1, Math.round(totalHeight * scale));
+  const ctx = out.getContext('2d');
+  if (!ctx) throw new Error('เบราว์เซอร์นี้สร้างรูปไม่ได้');
+  ctx.fillStyle = background;
+  ctx.fillRect(0, 0, out.width, out.height);
+  let y = 0;
+  for (const c of list) {
+    const w = Math.round(c.width * scale);
+    const h = Math.round(c.height * scale);
+    const x = Math.round((out.width - w) / 2);
+    ctx.drawImage(c, x, Math.round(y), w, h);
+    y += h + gap * scale;
+  }
+  return out;
 }
 
 let html2canvasPromise = null;
@@ -124,7 +151,9 @@ function baseOptions(el, options = {}) {
     logging: false,
     // NEVER hand html2canvas a computed colour string: Chromium serialises
     // color-mix() as `color(srgb …)` and html2canvas throws on it.
-    backgroundColor: options.flat !== false ? '#ffffff' : resolveSafeBackgroundColor(el),
+    // flat===true forces the old monochrome look (white paper); the default keeps
+    // the real on-screen colours and only resolves the background to a safe value.
+    backgroundColor: options.flat === true ? '#ffffff' : resolveSafeBackgroundColor(el),
     windowWidth: Math.max(document.documentElement.clientWidth, el.scrollWidth || 0, el.clientWidth || 0, 320) + 24,
     windowHeight: Math.max(el.scrollHeight || 0, el.clientHeight || 0, 200) + 24,
     scrollX: 0,
@@ -146,7 +175,11 @@ async function renderToCanvas(el, options = {}) {
   const html2canvas = await loadHtml2Canvas();
   const warnings = [];
   const restoreCapture = prepareCapture(el);
-  let useFlat = options.flat !== false;
+  // "flat" forces a monochrome receipt look. Default OFF: keep the real (web)
+  // colours — buildPlainClone already makes the capture html2canvas-safe by
+  // inlining resolved rgb() values, so stripping the design is unnecessary and
+  // was the reason exported receipts lost their colour.
+  const useFlat = options.flat === true;
   const restoreFlat = useFlat ? applyFlatMode(el) : () => {};
 
   try {
@@ -215,9 +248,9 @@ async function renderToCanvas(el, options = {}) {
  * Render an element to a PNG file download.
  * @param {string} elementId
  * @param {string} filename
- * @param {{scale?:number, flat?:boolean, fallbackSelector?:string}} [options]
- *   `flat` repaints the subtree in plain colours before the capture — the safest
- *   possible export (default on).
+ * @param {{scale?:number, flat?:boolean, fallbackSelector?:string, backgroundColor?:string}} [options]
+ *   `flat` forces a monochrome/plain look (opt-in). Default is false so the
+ *   export keeps the real on-screen colours.
  */
 export async function exportToPng(elementId, filename = 'export.png', options = {}) {
   const el = resolveTarget(elementId, options);
@@ -441,6 +474,23 @@ async function hrefToDataUrl(href) {
   }
 }
 
+function addCanvasToPdf(pdf, canvas, { margin = 12, startNewPage = false } = {}) {
+  const printableWidth = pdf.internal.pageSize.getWidth() - margin * 2;
+  const printableHeight = pdf.internal.pageSize.getHeight() - margin * 2;
+  const pixelsPerMm = canvas.width / printableWidth;
+  const cuts = exportPageCuts(canvas.height, Math.floor(printableHeight * pixelsPerMm), canvas.exportProtectedRanges);
+  for (let i = 1; i < cuts.length; i++) {
+    if (startNewPage || i > 1) pdf.addPage();
+    startNewPage = true;
+    const slice = document.createElement('canvas');
+    slice.width = canvas.width;
+    slice.height = cuts[i] - cuts[i - 1];
+    slice.getContext('2d').drawImage(canvas, 0, cuts[i - 1], canvas.width, slice.height, 0, 0, slice.width, slice.height);
+    pdf.addImage(slice.toDataURL('image/png'), 'PNG', margin, margin, printableWidth, slice.height / pixelsPerMm, undefined, 'FAST');
+  }
+  return true;
+}
+
 export async function exportToPdf(elementId, filename = 'export.pdf', orientation = 'portrait') {
   const el = resolveTarget(elementId);
   if (!el) throw new Error('ไม่พบเนื้อหาที่จะบันทึกเป็น PDF (element หายไป)');
@@ -450,19 +500,16 @@ export async function exportToPdf(elementId, filename = 'export.pdf', orientatio
     renderToCanvas(el), import('https://esm.sh/jspdf@2.5.2')
   ]);
   const pdf = new jsPDF({ orientation, unit: 'mm', format: 'a4', compress: true });
-  const margin = 12;
-  const printableWidth = pdf.internal.pageSize.getWidth() - margin * 2;
-  const printableHeight = pdf.internal.pageSize.getHeight() - margin * 2;
-  const pixelsPerMm = canvas.width / printableWidth;
-  const cuts = exportPageCuts(canvas.height, Math.floor(printableHeight * pixelsPerMm), canvas.exportProtectedRanges);
-  for (let i = 1; i < cuts.length; i++) {
-    if (i > 1) pdf.addPage();
-    const slice = document.createElement('canvas');
-    slice.width = canvas.width;
-    slice.height = cuts[i] - cuts[i - 1];
-    slice.getContext('2d').drawImage(canvas, 0, cuts[i - 1], canvas.width, slice.height, 0, 0, slice.width, slice.height);
-    pdf.addImage(slice.toDataURL('image/png'), 'PNG', margin, margin, printableWidth, slice.height / pixelsPerMm, undefined, 'FAST');
-  }
+  addCanvasToPdf(pdf, canvas);
+  pdf.save(filename);
+}
+
+export async function exportCanvasesToPdf(canvases, filename = 'export.pdf', orientation = 'portrait') {
+  const list = (canvases || []).filter(Boolean);
+  if (!list.length) throw new Error('ไม่พบเนื้อหาที่จะบันทึกเป็น PDF');
+  const { jsPDF } = await import('https://esm.sh/jspdf@2.5.2');
+  const pdf = new jsPDF({ orientation, unit: 'mm', format: 'a4', compress: true });
+  list.forEach((canvas, idx) => addCanvasToPdf(pdf, canvas, { startNewPage: idx > 0 }));
   pdf.save(filename);
 }
 
