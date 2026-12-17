@@ -7734,6 +7734,7 @@ async function renderExpenses(params) {
             <div class="segmented" id="expense-group-toggle">
               <button type="button" class="segmented-item active" data-group="list">${icon('list', 'w-3.5 h-3.5')} ${th('เรียงรายการ','List')}</button>
               <button type="button" class="segmented-item" data-group="day">${icon('calendar-days', 'w-3.5 h-3.5')} ${th('แยกตามวัน','By day')}</button>
+              <button type="button" class="segmented-item" data-group="table">${icon('table', 'w-3.5 h-3.5')} ${th('ตาราง','Table')}</button>
             </div>
           </div>
           <div id="expense-extra-controls" class="expense-extra-controls">
@@ -7768,7 +7769,7 @@ async function renderExpenses(params) {
   let methodFilter = '';
   let cardFilter = '';
   // How the list is presented: one flat list, or grouped per day (a request).
-  let groupMode = localStorage.getItem('fuji_exp_group') === 'day' ? 'day' : 'list';
+  let groupMode = ['day', 'table'].includes(localStorage.getItem('fuji_exp_group')) ? localStorage.getItem('fuji_exp_group') : 'list';
   applyGroupToggle();
 
   const expenseDensityKey = `fuji_exp_density:${tripId}`;
@@ -7797,7 +7798,7 @@ async function renderExpenses(params) {
   }
 
   document.querySelectorAll('#expense-group-toggle [data-group]').forEach(btn => btn.addEventListener('click', () => {
-    groupMode = btn.dataset.group === 'day' ? 'day' : 'list';
+    groupMode = ['day', 'table'].includes(btn.dataset.group) ? btn.dataset.group : 'list';
     try { localStorage.setItem('fuji_exp_group', groupMode); } catch { /* ignore */ }
     applyGroupToggle();
     applyFilterRender();
@@ -8186,7 +8187,9 @@ async function renderExpenses(params) {
       queueIcons();
       return;
     }
-    if (groupMode === 'day') {
+    if (groupMode === 'table') {
+      listEl.innerHTML = `<div class="expense-table-wrap"><table class="expense-compact-table"><thead><tr><th>${th('วันที่','Date')}</th><th>${th('รายการ','Expense')}</th><th>${th('หมวด','Category')}</th><th>${th('จ่ายโดย','Paid by')}</th><th>${th('จำนวน','Amount')}</th></tr></thead><tbody>${items.map(e => `<tr data-expense="${escapeHtml(e.id)}"><td>${escapeHtml(shortDay(e.date))}</td><td>${escapeHtml(e.title || '')}${e.isEstimated ? ` <small>${th('ประมาณการ','estimated')}</small>` : ''}</td><td>${escapeHtml(categoryLabel(e.category || 'general', lang))}</td><td>${escapeHtml(expensePayments(e).map(p => membersMap[p.memberId]?.displayName || p.memberId).join(', '))}</td><td class="text-right">${formatCurrency(e.netTotalMinor || 0, e.currency || currency)}</td></tr>`).join('')}</tbody></table></div>`;
+    } else if (groupMode === 'day') {
       // Grouped per day: a header per date with the day's total (trip + THB).
       const byDay = new Map();
       for (const e of items) {
@@ -10489,7 +10492,7 @@ async function renderSettlement(params) {
               <span class="avatar" style="${avatarStyle(from.color)};width:32px;height:32px;font-size:12px;">${from.photoURL ? `<img decoding="async" src="${escapeHtml(from.photoURL)}" class="w-full h-full rounded-full object-cover" alt="">` : escapeHtml(getInitials(from.displayName || ''))}</span>
               <span class="min-w-0">
                 <b class="block truncate">${escapeHtml(from.displayName || th('สมาชิก','Member'))}</b>
-                <small>${th('ต้องโอนให้','Owes')} ${group.recipients.length} ${th('คน','people')}</small>
+                <small>${th('ต้องโอนให้','Owes')} ${group.recipients.map(r => `${escapeHtml(state.membersMap[r.to]?.displayName || r.to)} ${money(r.amountMinor)}`).join(' · ')}</small>
               </span>
             </button>
             <div class="tx-payer-total"><span>${th('รวมที่ต้องโอน','Total to send')}</span><b>${moneyPair(group.totalMinor)}</b></div>
