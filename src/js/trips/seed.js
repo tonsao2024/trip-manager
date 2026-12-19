@@ -19,8 +19,8 @@ export const seedMembers = [
 ];
 
 export const seedItinerary = [
-  { title: "Arrive at Haneda", date: "2027-11-10", startAt: "2027-11-10T10:00:00", durationMinutes: 120, travelToNextMinutes: 90, coordinates: "35.5494,139.7798", category: "transport" },
-  { title: "Lake Kawaguchi", date: "2027-11-11", startAt: "2027-11-11T09:00:00", durationMinutes: 180, travelToNextMinutes: 30, coordinates: "35.4961,138.7688", category: "sightseeing" }
+  { title: "Arrive at Haneda", date: "2027-11-10", startAt: "2027-11-10T10:00:00", durationMinutes: 120, coordinates: "35.5494,139.7798", category: "transport" },
+  { title: "Lake Kawaguchi", date: "2027-11-11", startAt: "2027-11-11T09:00:00", durationMinutes: 180, coordinates: "35.4961,138.7688", category: "sightseeing" }
 ];
 
 export const seedExpenses = [

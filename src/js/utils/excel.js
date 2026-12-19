@@ -190,7 +190,6 @@ export const ITINERARY_COLUMNS = [
   { key: 'startTime', th: 'เวลาเริ่ม', en: 'Start Time', width: 10, aliases: ['เวลา', 'time', 'start'] },
   { key: 'title', th: 'ชื่อสถานที่', en: 'Place Name', required: true, width: 28, aliases: ['สถานที่', 'place', 'title', 'name'] },
   { key: 'durationMinutes', th: 'ระยะเวลา (นาที)', en: 'Duration (min)', width: 14, aliases: ['ระยะเวลา', 'duration', 'durationminutes'] },
-  { key: 'travelToNextMinutes', th: 'เดินทางต่อ (นาที)', en: 'Travel Time (min)', width: 16, aliases: ['เวลาเดินทาง', 'travel', 'traveltime'] },
   { key: 'category', th: 'หมวดหมู่', en: 'Category', width: 14 },
   { key: 'status', th: 'สถานะ', en: 'Status', width: 12 },
   { key: 'address', th: 'ที่อยู่', en: 'Address', width: 30 },
@@ -256,7 +255,6 @@ export function itineraryItemToRow(item, members = [], lang = 'th') {
     startTime: timeFromDate(item.startAt),
     title: sanitizeFormulaCell(item.title || ''),
     durationMinutes: item.durationMinutes ?? 60,
-    travelToNextMinutes: item.travelToNextMinutes ?? 0,
     category: sanitizeFormulaCell(item.category || 'general'),
     status: sanitizeFormulaCell(item.status || 'planned'),
     address: sanitizeFormulaCell(item.address || ''),
@@ -571,7 +569,6 @@ export function importItineraryRows(rows, { trip, members = [], lang = 'th' } = 
       // The sheet's “Start Time” is a wall-clock time at the destination.
       startAt: dayjs.tz(`${date} ${startTime}`, 'YYYY-MM-DD HH:mm', trip?.timezone || 'Asia/Bangkok').toDate(),
       durationMinutes: duration || 60,
-      travelToNextMinutes: Math.max(0, Math.round(parseNumberCell(row.travelToNextMinutes, 0))),
       category,
       status,
       address: String(row.address ?? '').trim(),
@@ -817,14 +814,14 @@ function sampleItineraryRows(trip) {
   })();
   return [
     {
-      date: base, startTime: '09:00', title: 'Fujisan Station', durationMinutes: 60, travelToNextMinutes: 20,
+      date: base, startTime: '09:00', title: 'Fujisan Station', durationMinutes: 60,
       category: 'transport', status: 'planned', address: 'Fujiyoshida, Yamanashi', coordinates: '35.4833,138.8000',
       googleMapsUrl: 'https://maps.google.com/?q=35.4833,138.8000', imageUrl: '',
       description: 'จุดเริ่มต้นของวันแรก', notes: 'ซื้อตั๋วรถบัส', estimateAmount: 1500, estimateCurrency: 'JPY',
       expenseCategory: 'transport', paidBy: '', sharedWith: '', autoAddExpense: 'yes'
     },
     {
-      date: day2, startTime: '10:30', title: 'Lake Kawaguchi', durationMinutes: 120, travelToNextMinutes: 15,
+      date: day2, startTime: '10:30', title: 'Lake Kawaguchi', durationMinutes: 120,
       category: 'sightseeing', status: 'planned', address: 'Kawaguchiko, Yamanashi', coordinates: '35.5171,138.7518',
       googleMapsUrl: '', imageUrl: '', description: 'จุดชมวิวฟูจิ + เรือ', notes: '',
       estimateAmount: 2000, estimateCurrency: 'JPY', expenseCategory: 'ticket', paidBy: '', sharedWith: '', autoAddExpense: 'yes'

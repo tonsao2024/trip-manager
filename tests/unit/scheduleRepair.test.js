@@ -1,7 +1,7 @@
 // Unit tests — the day-schedule repair (continuous times, fixed flight/hotel anchors).
 import {
   zonedDateTime, chainDaySchedule, anchorDayEnd, planTripSchedule, scheduleUpdates, DEFAULT_DAY_START,
-  planDurationFills, defaultVisitMinutes, estimateTravelMinutes
+  planDurationFills, defaultVisitMinutes
 } from '../../src/js/itinerary/scheduleRepair.js';
 import { dayjs } from '../../src/js/utils/date.js';
 
@@ -21,8 +21,8 @@ export function testChainKeepsOrderAndChainsTimes() {
   assert(out.map(i => i.id).join(',') === 'a,b,c', 'visit order is untouched');
   assert(+out[0].startAt === +anchor, 'the first stop starts at the day anchor');
   assert(+out[0].endAt === +anchor + 60 * 60000, 'its end is start + duration');
-  assert(+out[1].startAt === +out[0].endAt + 20 * 60000, 'the next stop starts at end + travel');
-  assert(+out[2].startAt === +out[1].endAt + 15 * 60000, 'the chain continues');
+  assert(+out[1].startAt === +out[0].endAt, 'the next stop starts at end despite legacy travel');
+  assert(+out[2].startAt === +out[1].endAt, 'the chain continues');
   assert(hhmm(out[0].startAt) === '07:00', 'first stop prints 07:00 in Tokyo');
 }
 
@@ -37,7 +37,7 @@ export function testEverySightseeingDayStartsAt0700() {
   for (const day of days) {
     assert(hhmm(day.items[0].startAt) === DEFAULT_DAY_START, `${day.date} starts at 07:00 (got ${hhmm(day.items[0].startAt)})`);
   }
-  assert(+days[0].items[1].startAt === +days[0].items[0].endAt + 15 * 60000, 'the day stays continuous');
+  assert(+days[0].items[1].startAt === +days[0].items[0].endAt, 'the day stays continuous');
 }
 
 export function testFlightDaysUseTheFlightTime() {
@@ -61,7 +61,7 @@ export function testFlightDaysUseTheFlightTime() {
   const d16 = days.find(d => d.date === '2026-01-16');
   assert(hhmm(d16.items[0].startAt, 'Asia/Ho_Chi_Minh') === '00:25', 'the connection leaves at 00:25 Vietnam time');
   assert(hhmm(d16.items[0].endAt, 'Asia/Tokyo') === '07:45', 'and lands at 07:45 Tokyo time');
-  assert(hhmm(d16.items[1].startAt) === '08:05', 'the next stop follows at 07:45 + 20 min travel');
+  assert(hhmm(d16.items[1].startAt) === '07:45', 'the next stop follows without legacy travel time');
 }
 
 export function testHotelCheckinIsPinnedAt2100() {
@@ -79,7 +79,7 @@ export function testHotelCheckinIsPinnedAt2100() {
   assert(hhmm(day.items[0].startAt) === '07:00', 'the day still starts at 07:00');
   assert(hhmm(day.items[2].startAt) === '21:00', 'the check-in is pinned at 21:00');
   assert(+day.items[2].endAt === +checkin + 60 * 60000, 'check-in ends one hour later');
-  assert(+day.items[1].startAt === +day.items[0].endAt + 15 * 60000, 'stops before the anchor stay chained');
+  assert(+day.items[1].startAt === +day.items[0].endAt, 'stops before the anchor stay chained');
 }
 
 export function testAnchoringIsIdempotent() {
@@ -109,7 +109,7 @@ export function testAnchorDayEndChainsAfterThePinnedStop() {
   ];
   const out = anchorDayEnd(day, { at: at('2026-01-22', '21:00'), match: i => i.id === 'a' });
   assert(+out[0].startAt === at('2026-01-22', '21:00'), 'the matched stop is pinned');
-  assert(+out[1].startAt === +out[0].endAt + 10 * 60000, 'later stops follow the pinned one');
+  assert(+out[1].startAt === +out[0].endAt, 'later stops follow the pinned one');
 }
 
 export function testTimezoneConstruction() {
@@ -127,11 +127,9 @@ export function testDurationFillsOnlyEmptyFields() {
   ];
   const fills = planDurationFills(items);
   assert(fills.get('a').durationMinutes === 90, 'an empty sightseeing stop gets 90 minutes');
-  assert(!fills.get('b').durationMinutes, 'a typed 45-minute lunch is never replaced');
+  assert(!fills.has('b'), 'a typed 45-minute lunch is never replaced');
   assert(fills.get('c').durationMinutes === 60, 'a general stop gets 60 minutes');
-  assert(fills.get('a').travelToNextMinutes > 0, 'the leg to the next stop is filled');
-  assert(fills.get('b').travelToNextMinutes === 10, 'no coordinates → a conservative 10-minute leg');
-  assert(!fills.has('c') || fills.get('c').travelToNextMinutes == null, 'the last stop has no leg to fill');
+  assert([...fills.values()].every(p => !('travelToNextMinutes' in p)), 'no travel time is filled');
 }
 
 export function testTitleHintsChooseVisitLength() {
@@ -139,17 +137,6 @@ export function testTitleHintsChooseVisitLength() {
   assert(defaultVisitMinutes({ title: 'วัดเซ็นโซจิ', category: 'general' }) === 60, 'a temple gets an hour');
   assert(defaultVisitMinutes({ title: 'Ichiran Ramen', category: 'general' }) === 60, 'a meal gets an hour');
   assert(defaultVisitMinutes({ title: 'ดองกี้ ชิบูย่า', category: 'shopping' }) === 90, 'shopping gets 90 minutes');
-}
-
-export function testTravelEstimateScalesWithDistance() {
-  const at = (lat, lng) => ({ coordinates: `${lat},${lng}` });
-  const same = estimateTravelMinutes(at(35.5, 139.7), at(35.5, 139.7));
-  assert(same === 0, 'the same pin needs no travel time');
-  const walk = estimateTravelMinutes(at(35.5, 139.7), at(35.505, 139.7)); // ~0.56 km
-  assert(walk >= 8 && walk <= 20, `a short hop is a walk (${walk} min)`);
-  const city = estimateTravelMinutes(at(35.5, 139.7), at(35.56, 139.7)); // ~6.7 km
-  assert(city >= 20 && city <= 45, `a cross-town hop takes city transport (${city} min)`);
-  assert(estimateTravelMinutes({}, {}) === 10, 'unknown coordinates fall back to 10 minutes');
 }
 
 export function testFilledDurationsProduceAContinuousDay() {
@@ -162,5 +149,5 @@ export function testFilledDurationsProduceAContinuousDay() {
   const [day] = planTripSchedule(enriched, { timezone: 'Asia/Tokyo' });
   assert(hhmm(day.items[0].startAt) === '07:00', 'the day still starts at 07:00');
   assert(+day.items[0].endAt === +day.items[0].startAt + 90 * 60000, 'the first stop lasts its filled 90 minutes');
-  assert(+day.items[1].startAt === +day.items[0].endAt + day.items[0].travelToNextMinutes * 60000, 'the next stop starts after the filled travel time');
+  assert(+day.items[1].startAt === +day.items[0].endAt, 'the next stop starts at the preceding end');
 }

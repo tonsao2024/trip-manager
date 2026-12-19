@@ -11,6 +11,8 @@
     "test:membership": "node --test tests/firestore-indexes.test.mjs tests/membership-repair.test.mjs",
     "test:smoke": "node tests/smoke/run.mjs",
     "test:browser:build": "node tests/browser/mobile-build.mjs",
+    "test:browser:expenses-layout": "node tests/browser/expenses-layout-check.mjs",
+    "test:browser:itinerary-form": "node tests/browser/itinerary-form-check.mjs",
     "test:browser:mobile": "node tests/browser/mobile-check.mjs",
     "test:browser:desktop": "node tests/browser/desktop-check.mjs",
     "test:browser:dashboard": "node tests/browser/dashboard-responsive-check.mjs",
