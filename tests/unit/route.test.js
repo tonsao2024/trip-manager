@@ -1,6 +1,6 @@
 // Unit tests — route optimiser (nearest neighbour, distances, deep links).
 import {
-  haversineKm, hasCoords, coordOf, pathKm, optimizeDayOrder, suggestTravelMinutes,
+  haversineKm, hasCoords, coordOf, pathKm, optimizeDayOrder,
   dayDirectionsUrl, travelTimeLabel, round2
 } from '../../src/js/utils/route.js';
 
@@ -85,14 +85,6 @@ export function testDaySegments() {
   assert(new Set(r.order).size === 5, 'every stop appears exactly once');
 }
 
-export function testSuggestTravel() {
-  const items = [item('a', { lat: 0, lng: 0 }), item('b', { lat: 0, lng: 0.1 }), { id: 'c' }];
-  const suggestion = suggestTravelMinutes(items, { speedKmh: 30, bufferMinutes: 10, minMinutes: 5 });
-  assert(suggestion.a >= 20, `≈11 km at 30 km/h + buffer ≈ 30 min, got ${suggestion.a}`);
-  assert(!('b' in suggestion) && !('c' in suggestion), 'no suggestion without coordinates');
-  assert(suggestTravelMinutes([item('x', { lat: 0, lng: 0 }), item('y', { lat: 0, lng: 0.0001 })], { bufferMinutes: 0 }).x === 5, 'min minutes respected');
-}
-
 export function testDirectionsUrl() {
   const url = dayDirectionsUrl([item('a', BKK), item('b', NRT), item('c', { lat: 34.69, lng: 135.5 })]);
   assert(url.startsWith('https://www.google.com/maps/dir/?'), 'google maps deep link');
@@ -109,7 +101,7 @@ export function testRoute() {
   testHasCoordsAndPath();
   testOptimize();
   testDaySegments();
-  testSuggestTravel();
+
   testDirectionsUrl();
   console.log('All route optimiser tests passed');
 }

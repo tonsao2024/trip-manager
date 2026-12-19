@@ -668,11 +668,12 @@ export function addItineraryMarkers(map, L, items, dayColors, opts = {}) {
     const pos = getItemLatLng(item);
     if (!pos) return;
     const { lat, lng } = pos;
+    const displayNumber = Number.isInteger(item.mapDisplayNumber) && item.mapDisplayNumber > 0 ? item.mapDisplayNumber : idx + 1;
     latlngs.push([lat, lng]);
     const color = escapePopupText(dayColors?.[item.date] || primary);
     const icon = L.divIcon({
       className: 'custom-marker',
-      html: `<div class="map-pin-marker" style="background:${color};"><span>${idx + 1}</span></div>`,
+      html: `<div class="map-pin-marker" style="background:${color};"><span>${displayNumber}</span></div>`,
       iconSize: [30, 40],
       iconAnchor: [15, 38],
       popupAnchor: [0, -34]
@@ -693,7 +694,7 @@ export function addItineraryMarkers(map, L, items, dayColors, opts = {}) {
     marker.bindPopup(`
       <div class="map-popup">
         ${thumb}
-        <b>${idx + 1}. ${escapePopupText(item.title || '')}</b>
+        <b>${displayNumber}. ${escapePopupText(item.title || '')}</b>
         ${item.address ? `<div class="map-popup-sub">${escapePopupText(item.address)}</div>` : ''}
         ${item.startAt ? `<div class="map-popup-sub">${escapePopupText(new Date(item.startAt).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }))}</div>` : ''}
         ${money}
@@ -788,6 +789,7 @@ export async function renderItineraryMap(containerId, items, options = {}) {
     layerId: options.layerId,
     forceRecreate: options.forceRecreate === true
   });
+  if (options.shouldDraw && !options.shouldDraw()) return { map, L, markers: [], count: 0 };
   const result = addItineraryMarkers(map, L, items, options.dayColors, options);
   refreshMapSize(containerId);
   return { map, L, ...result };

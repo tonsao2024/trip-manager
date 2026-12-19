@@ -8,7 +8,7 @@
  *
  *   start(first)  = the day's anchor (07:00 by default)
  *   end(item)     = start(item) + durationMinutes
- *   start(next)   = end(prev) + travelToNextMinutes
+ *   start(next)   = end(prev)
  *
  * The visit ORDER is never touched — only startAt / endAt are recalculated.
  * Two optional anchors keep special days honest:
@@ -21,7 +21,6 @@
  * Pure functions only (no Firestore) so the logic is unit-tested in Node.
  */
 import { dayjs } from '../utils/date.js';
-import { haversineKm, hasCoords } from '../utils/route.js';
 
 /** Every sightseeing day leaves the hotel at 07:00 unless it has its own anchor. */
 export const DEFAULT_DAY_START = '07:00';
@@ -54,47 +53,13 @@ export function defaultVisitMinutes(item = {}) {
   return DEFAULT_VISIT_MINUTES[item.category] || DEFAULT_VISIT_MINUTES.general;
 }
 
-/**
- * Rough door-to-door travel time between two stops, from their coordinates.
- * Walk for short hops, city transport for medium ones, longer rides beyond.
- * No coordinates → 10 min (a conservative same-day connection).
- */
-export function estimateTravelMinutes(from, to) {
-  if (!hasCoords(from) || !hasCoords(to)) return 10;
-  const km = haversineKm(from.coordinates, to.coordinates);
-  if (!(km > 0.05)) return 0;
-  if (km <= 1.2) return Math.max(3, Math.round((km / 4.5) * 60) + 2);
-  if (km <= 5) return Math.round((km / 15) * 60) + 8;
-  return Math.min(180, Math.round((km / 30) * 60) + 10);
-}
-
-/**
- * Which existing fields need filling for a usable plan — visit length
- * (`durationMinutes`) and the leg to the next stop (`travelToNextMinutes`).
- * Fields that already hold a positive value are never changed.
- *
- * @returns {Map<string, { durationMinutes?: number, travelToNextMinutes?: number }>}
- */
+/** Fill missing visit durations without introducing travel-time fields. */
 export function planDurationFills(items = []) {
-  const byDate = new Map();
-  for (const item of items) {
-    if (!item?.date) continue;
-    if (!byDate.has(item.date)) byDate.set(item.date, []);
-    byDate.get(item.date).push(item);
-  }
   const fills = new Map();
-  const put = (id, patch) => fills.set(id, { ...(fills.get(id) || {}), ...patch });
-  for (const dayItems of byDate.values()) {
-    const ordered = sortDayItems(dayItems);
-    ordered.forEach((item, i) => {
-      if (!(Number(item.durationMinutes) > 0)) {
-        put(item.id, { durationMinutes: defaultVisitMinutes(item) });
-      }
-      if (i < ordered.length - 1 && !(Number(item.travelToNextMinutes) > 0)) {
-        const minutes = estimateTravelMinutes(item, ordered[i + 1]);
-        if (minutes > 0) put(item.id, { travelToNextMinutes: minutes });
-      }
-    });
+  for (const item of items) {
+    if (item?.date && !(Number(item.durationMinutes) > 0)) {
+      fills.set(item.id, { durationMinutes: defaultVisitMinutes(item) });
+    }
   }
   return fills;
 }
@@ -125,7 +90,7 @@ export function chainDaySchedule(items = [], anchorStartAt) {
     const startAt = cursor.toDate();
     const duration = Math.max(0, Number(item.durationMinutes) || 0);
     const end = cursor.add(duration, 'minute');
-    cursor = end.add(Math.max(0, Number(item.travelToNextMinutes) || 0), 'minute');
+    cursor = end;
     return { ...item, startAt, endAt: end.toDate() };
   });
 }
@@ -142,8 +107,7 @@ export function anchorDayEnd(dayItems = [], { at, match } = {}) {
   const target = idx >= 0 ? idx : out.length - 1;
   const anchor = dayjs(at);
   const pin = (i) => {
-    const start = i === target ? anchor : dayjs(out[i - 1]?.endAt || anchor).add(
-      Math.max(0, Number(out[i - 1]?.travelToNextMinutes) || 0), 'minute');
+    const start = i === target ? anchor : dayjs(out[i - 1]?.endAt || anchor);
     const end = start.add(Math.max(0, Number(out[i].durationMinutes) || 0), 'minute');
     out[i] = { ...out[i], startAt: start.toDate(), endAt: end.toDate() };
   };
@@ -155,7 +119,7 @@ export function anchorDayEnd(dayItems = [], { at, match } = {}) {
 /**
  * Build the new schedule for every day in the itinerary.
  *
- * @param {Array} items                 itinerary items ({ id, date, order, startAt, durationMinutes, travelToNextMinutes })
+ * @param {Array} items                 itinerary items ({ id, date, order, startAt, durationMinutes })
  * @param {object} opts
  * @param {string} opts.timezone        trip timezone (07:00 is read here)
  * @param {string} [opts.dayStart]      anchor for normal days (default 07:00)

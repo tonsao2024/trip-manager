@@ -53,7 +53,6 @@ export function transformImportRowsToItems(rows, tripId) {
     date: row['Date'], // Expect YYYY-MM-DD
     startAt: new Date(`${row['Date']}T${row['Start Time'] || '09:00'}`),
     durationMinutes: parseInt(row['Duration'] || '60', 10),
-    travelToNextMinutes: parseInt(row['Travel Time'] || '0', 10),
     coordinates: row['Coordinates'] || '',
     googleMapsUrl: row['Google Maps URL'] || '',
     imageUrl: row['Image URL'] || '',

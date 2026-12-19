@@ -2481,17 +2481,13 @@ console.log('\n▶ compact expenses density and mobile date headings');
 {
   await goto('#/trip/t1/expenses');
   await waitFor(() => q('#exp-density-btn'), { label: 'expenses density control' });
-  check(q('#expense-more-filters')?.getAttribute('aria-expanded') === 'false', 'expenses: extra controls start collapsed on mobile');
-  await click('#expense-more-filters');
-  check(q('#expense-extra-controls')?.classList.contains('is-open') && q('#expense-more-filters').getAttribute('aria-expanded') === 'true', 'expenses: extra controls open accessibly');
+  check(!!q('#expense-pay-controls') && !!q('#expense-extra-controls'), 'expenses: payment filters and tools are present without a disclosure');
   const category = q('#cat-filters [data-cat]:not([data-cat=""])');
   if (category) {
     await click(category);
     check(category.getAttribute('aria-pressed') === 'true' && q('[data-expense-filter-summary]')?.textContent.trim() === category.textContent.trim(), 'expenses: selected category remains visible in the filter summary');
     await click('#cat-filters [data-cat=""]');
   }
-  await click('#expense-more-filters');
-  check(q('#expense-more-filters')?.getAttribute('aria-expanded') === 'false', 'expenses: extra controls close without resetting filters');
 
   await click('#exp-density-btn');
   check(q('#expenses-view')?.classList.contains('expenses-compact'), 'expenses: compact density toggles on');

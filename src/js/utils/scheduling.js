@@ -6,7 +6,7 @@ import { dayjs } from './date.js';
 export function recalculateSchedule(items, changedItemId, options = {}) {
   // items sorted by order
   // changedItemId: id of item that changed
-  // options: { newStartAt, newDuration, newTravel }
+  // options: { newStartAt, newDuration }
   // Returns new items array with updated startAt/endAt
 
   const sorted = [...items].sort((a,b) => (a.order ?? 0) - (b.order ?? 0));
@@ -23,15 +23,12 @@ export function recalculateSchedule(items, changedItemId, options = {}) {
   if (changedItemId && options.newDuration != null) {
     result[idx].durationMinutes = options.newDuration;
   }
-  if (changedItemId && options.newTravel != null) {
-    result[idx].travelToNextMinutes = options.newTravel;
-  }
 
   // Determine start index for recalculation
   let startIdx = 0;
   if (changedItemId) {
     // If start time changed, recalc from this item onward
-    // If duration/travel changed, also from this item onward
+    // If duration changed, also from this item onward
     startIdx = idx;
   }
 
@@ -51,8 +48,7 @@ export function recalculateSchedule(items, changedItemId, options = {}) {
       const prev = result[i-1];
       if (prev.startAt) {
         const prevEnd = dayjs(prev.startAt).add(prev.durationMinutes || 0, 'minute');
-        const travel = prev.travelToNextMinutes || 0;
-        curr.startAt = prevEnd.add(travel, 'minute').toDate();
+        curr.startAt = prevEnd.toDate();
       }
       // else: chain broken by an untimed stop — keep this item's own time
     }
@@ -80,17 +76,12 @@ export function calculateEndAt(startAt, durationMinutes) {
   return dayjs(startAt).add(durationMinutes, 'minute').toDate();
 }
 
-export function calculateNextStart(endAt, travelMinutes) {
-  return dayjs(endAt).add(travelMinutes, 'minute').toDate();
-}
-
 export function validateItineraryItem(item) {
   const errors = [];
   if (!item.title || !item.title.trim()) errors.push('Title required');
   if (!item.date) errors.push('Date required');
   if (!item.startAt) errors.push('Start time required');
   if (item.durationMinutes < 0) errors.push('Duration cannot be negative');
-  if (item.travelToNextMinutes < 0) errors.push('Travel time cannot be negative');
   if (item.coordinates) {
     const parts = item.coordinates.split(',').map(s => s.trim());
     if (parts.length !== 2) errors.push('Coordinates must be lat,lng');

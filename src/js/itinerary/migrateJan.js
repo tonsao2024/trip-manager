@@ -11,7 +11,7 @@
  *     created once.
  *
  *  2. The day schedule: every sightseeing day leaves the hotel at 07:00 and the
- *     stops then follow one continuous chain (duration + travel time), keeping
+ *     stops then follow one continuous chain (visit duration), keeping
  *     the visit order exactly as it is. Flight days start at the flight time;
  *     22 Jan finishes at the 21:00 hotel check-in.
  *
@@ -130,7 +130,6 @@ async function ensureFlight(tripId, items, spec, uid, report) {
   const order = dayOrders.length ? Math.min(...dayOrders) - 1 : 0;
   const doc = {
     ...payload,
-    travelToNextMinutes: 0,
     order,
     coordinates: '',
     notes: '',
@@ -179,7 +178,6 @@ async function ensureHotel(tripId, items, uid, report) {
     description: 'The OneFive Tokyo Kameido',
     date: HOTEL.date,
     ...payload,
-    travelToNextMinutes: 0,
     order: dayOrders.length ? Math.max(...dayOrders) + 1 : 0,
     category: 'stay',
     address: HOTEL.address,
@@ -214,7 +212,7 @@ export async function repairJanItinerary(tripId, { userId, timezone = 'Asia/Toky
     throw new Error('ทริปนี้ไม่ใช่แผนญี่ปุ่น 15–22 ม.ค. 2026 (ไม่พบรายการในช่วงนั้น)');
   }
 
-  const report = { created: 0, days: 0, updated: 0, filledDurations: 0, filledTravel: 0, flights: [], hotel: null };
+  const report = { created: 0, days: 0, updated: 0, filledDurations: 0, flights: [], hotel: null };
   const flightItems = {};
   for (const spec of FLIGHTS) {
     const item = await ensureFlight(tripId, items, spec, uid, report);
@@ -231,7 +229,6 @@ export async function repairJanItinerary(tripId, { userId, timezone = 'Asia/Toky
     if (target) Object.assign(target, patch);
   }
   report.filledDurations = [...fills.values()].filter((p) => p.durationMinutes != null).length;
-  report.filledTravel = [...fills.values()].filter((p) => p.travelToNextMinutes != null).length;
 
   const startOverrides = {
     '2026-01-15': flightItems['2026-01-15'],

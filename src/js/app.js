@@ -1,3 +1,4 @@
+import { reorderedCardIds, numberedMapItems } from './itinerary/displayOrder.js';
 import { isDocUsed, filterDocsByUsage, docUsagePatch } from './utils/docUsage.js';
 import { bindMoneyInputs } from './utils/moneyInput.js';
 import { normalizeCoverPosition, dragCoverPosition, coverCropStyle, coverCropAxes } from './utils/coverPosition.js';
@@ -5903,26 +5904,31 @@ async function renderItinerary(params) {
     }
   } catch { /* cosmetic only */ }
 
+  let mapRenderVersion = 0;
   /** Re-render the map markers. This NEVER wipes the container node that Leaflet owns. */
   async function refreshMap(items, { fit = false, forceRecreate = false } = {}) {
+    const version = ++mapRenderVersion;
     if (!mapVisible) return;
     const mapEl = document.getElementById('map');
     if (!mapEl) return;
     // Virtual "back to hotel" nights share the master's pin — draw it once.
-    const located = (items || []).filter(i => i.coordinates && !i.virtualStay);
+    const located = numberedMapItems(items || []);
     try {
       mapStatus('loading');
       const { renderItineraryMap, refreshMapSize, setMapLang } = await import('./maps/index.js');
+      if (version !== mapRenderVersion) return;
       setMapLang('map', lang);   // for the optional place-details labels
       attachMapExpand(document.getElementById('map-wrap'), 'map', { fitButtonId: 'map-fit-btn', lang });
     const res = await renderItineraryMap('map', located, {
         dayColors,
+        shouldDraw: () => version === mapRenderVersion && mapVisible,
         fitBounds: true,
         forceRecreate,
         layerId: activeMapLayer,
         lang,
         directionsLabel: th('ไปที่นี่', 'Directions')
       });
+      if (version !== mapRenderVersion || !mapVisible) return;
       mapReady = true;
       mapStatus(located.length ? 'ready' : 'empty');
       setText('map-count', `${res.count || 0} ${th('หมุด','pins')}`);
@@ -5939,6 +5945,7 @@ async function renderItinerary(params) {
         setTimeout(() => focusItineraryItem('map', (items || []).length ? items : [target], target.id), 90);
       }
     } catch (e) {
+      if (version !== mapRenderVersion || !mapVisible) return;
       console.error('Map failed', e);
       mapStatus('error', e.message || String(e));
       queueIcons();
@@ -6394,7 +6401,6 @@ async function renderItinerary(params) {
           (it.virtualStay || it.virtualDeparture) ? '' : formatDuration(it.durationMinutes),
           it.isStay ? (it.virtualDeparture ? th(`เดินทางออกจากที่พัก • หลังคืนที่ ${it.stayNight}/${it.stayNights}`, `leave the hotel • after night ${it.stayNight}/${it.stayNights}`) : (it.virtualStay ? th(`กลับเข้าพัก • คืนที่ ${it.stayNight}/${it.stayNights}`, `back to hotel • night ${it.stayNight}/${it.stayNights}`) : th(`พัก ${it.stayNights} คืน`, `${it.stayNights} nights`))) : '',
           categoryLabel(it.category || 'general', lang),
-          (!it.virtualStay && it.travelToNextMinutes > 0) ? `${th('เดินทางต่อ','travel')} ${formatDuration(it.travelToNextMinutes)}` : '',
           it.address && !it.virtualStay ? it.address : '',
           it.coordinates && !it.virtualStay ? `${th('พิกัด','coord')} ${it.coordinates}` : ''
         ].filter(Boolean).map(escapeHtml).join(' • ');
@@ -6557,45 +6563,13 @@ async function renderItinerary(params) {
   }
 
   /* ------------------------- list rendering ------------------------- */
-  /**
-   * v18 (requested): the plan is a sequence, not a pile of cards — so between two
-   * consecutive places we draw the travel leg: how long the move takes (from the
-   * previous place's “travel to next” field), how far it is, and whether the next
-   * start time actually leaves room for it.
-   */
+  /** Show distance between located stops, without inventing travel times. */
   function itinLegHtml(prev, next) {
     if (!prev || !next) return '';
-    const mins = Math.max(0, Math.round(Number(prev.travelToNextMinutes) || 0));
     const km = haversineKm(prev, next);
-    const prevEnd = prev.endAt || (prev.startAt && prev.durationMinutes
-      ? dayjs(prev.startAt).add(Number(prev.durationMinutes) || 0, 'minute').toDate() : null);
-    const arriveAt = prevEnd && mins > 0 ? dayjs(prevEnd).add(mins, 'minute') : (prevEnd ? dayjs(prevEnd) : null);
-    const nextStart = next.startAt ? dayjs(next.startAt) : null;
-    const slackMin = arriveAt && nextStart ? nextStart.diff(arriveAt, 'minute') : null;
-
-    // Nothing to say at all (no travel time, no distance, no times) → no connector.
-    if (!mins && !km && slackMin === null) return '';
-
-    const mode = !km ? null : (km <= 0.7 ? 'walk' : km <= 3 ? 'bike' : 'car');
-    const modeIcon = mode === 'walk' ? 'footprints' : mode === 'bike' ? 'bike' : 'car';
-    const bits = [];
-    if (mins > 0) bits.push(`<span class="itin-leg-time">${icon(modeIcon || 'navigation', 'w-3 h-3')} ${th('เดินทาง', 'travel')} <b>${escapeHtml(formatDuration(mins))}</b></span>`);
-    else bits.push(`<span class="itin-leg-time">${icon(modeIcon || 'navigation', 'w-3 h-3')} <b>${th('เดินถึงกัน', 'within walking distance')}</b></span>`);
-    if (km > 0) bits.push(`<span class="itin-leg-km">${km < 1 ? `${Math.round(km * 1000)} ม.` : `${km.toFixed(1)} กม.`}</span>`);
-    if (mins > 0 && arriveAt) {
-      bits.push(`<span class="itin-leg-arrive">${th('ถึงราว', 'arrive ~')} <b>${escapeHtml(formatTime(arriveAt.toDate()))}</b></span>`);
-    }
-    let warn = '';
-    if (slackMin !== null && mins > 0) {
-      if (slackMin < 0) warn = `<span class="itin-leg-warn">${icon('alert-triangle', 'w-3 h-3')} ${th(`ไม่พอเวลา ${formatDuration(Math.abs(slackMin))}`, `short by ${escapeHtml(formatDuration(Math.abs(slackMin)))}`)}</span>`;
-      else if (slackMin <= 15) warn = `<span class="itin-leg-tight">${icon('timer', 'w-3 h-3')} ${th(`เหลือแค่ ${formatDuration(slackMin)}`, `only ${escapeHtml(formatDuration(slackMin))} spare`)}</span>`;
-    }
-    const stay = prev.durationMinutes ? `<span class="itin-leg-stay">${th('ระยะเวลาเดินทาง', 'travel time')} ${escapeHtml(formatDuration(Number(prev.durationMinutes) || 0))}</span>` : '';
-    return `
-      <div class="itin-leg ${mins > 0 ? '' : 'itin-leg--near'} ${warn ? 'itin-leg--warn' : ''}" aria-hidden="false">
-        <div class="itin-leg-rail"><span class="itin-leg-dot"></span><span class="itin-leg-line"></span></div>
-        <div class="itin-leg-body">${bits.join('<span class="itin-leg-sep">•</span>')}${stay}${warn}</div>
-      </div>`;
+    if (!(km > 0)) return '';
+    const distance = km < 1 ? `${Math.round(km * 1000)} ม.` : `${km.toFixed(1)} กม.`;
+    return `<div class="itin-leg"><div class="itin-leg-rail"><span class="itin-leg-dot"></span><span class="itin-leg-line"></span></div><div class="itin-leg-body"><span class="itin-leg-km">${escapeHtml(distance)}</span></div></div>`;
   }
 
   /** Cards of one day, with the travel legs drawn between them. */
@@ -6632,7 +6606,6 @@ async function renderItinerary(params) {
     // every screen: no., title, status, time, category, navigation and cost.
     const groupBadges = groupBadgesHtml(it);
     const hasDetails = Boolean(
-      (!isVirtual && Number(it.travelToNextMinutes) > 0) ||
       groupBadges ||
       (isCheckin && it.stayCheckIn && it.stayCheckOut) ||
       (it.address && !isVirtual) ||
@@ -6658,7 +6631,6 @@ async function renderItinerary(params) {
                 ${it.isStay ? `<span class="badge badge-stay text-xs itin-quiet">${icon(isDeparture ? 'sunrise' : (isVirtual ? 'moon' : 'bed-double'), 'w-2.5 h-2.5')} ${isDeparture ? th(`ออกจากที่พัก • หลังคืนที่ ${it.stayNight}/${nights}`, `check-out • after night ${it.stayNight}/${nights}`) : (isVirtual ? th(`คืนที่ ${it.stayNight}/${nights}`, `night ${it.stayNight}/${nights}`) : th(`พัก ${nights} คืน`, `${nights} nights`))}</span>` : ''}
                 ${it.startAt || it.endAt ? `<span class="meta-line">${icon('clock', 'w-3 h-3')} ${timeRange(it.startAt, it.endAt, trip?.timezone, it.startTz, it.endTz)}</span>` : ''}
                 ${isVirtual ? '' : `<span class="meta-line itin-quiet">${icon('timer', 'w-3 h-3')} ${formatDuration(it.durationMinutes)}</span>`}
-                ${(!isVirtual && it.travelToNextMinutes > 0) ? `<span class="meta-line itin-detail">${icon('footprints', 'w-3 h-3')} ${formatDuration(it.travelToNextMinutes)}</span>` : ''}
                 <span class="badge badge-planned text-xs itin-cat-badge" title="${escapeHtml(categoryLabel(it.category || 'general', lang))}">${icon(categoryIcon(it.category), 'w-2.5 h-2.5')} <span class="itin-cat-label">${escapeHtml(categoryLabel(it.category || 'general', lang))}</span></span>
                 <!-- v23: the navigate link sits INSIDE the meta row, so the compact view
                      keeps it on the same line as the time/chips instead of a row of its own. -->
@@ -6717,7 +6689,9 @@ async function renderItinerary(params) {
     return badges.map(g => `<span class="badge text-xs itin-detail" style="background:color-mix(in srgb, ${escapeHtml(g.color)} 18%, var(--surface)); border:1px solid color-mix(in srgb, ${escapeHtml(g.color)} 45%, transparent); color:color-mix(in srgb, ${escapeHtml(g.color)} 72%, var(--text-strong));" title="${th('ทีมที่ไปสถานที่นี้','Teams going here')}">${icon(g.icon || 'users', 'w-2.5 h-2.5')} ${escapeHtml(g.name)}</span>`).join('');
   }
 
+  let itineraryLoadVersion = 0;
   async function loadItems() {
+    const loadVersion = ++itineraryLoadVersion;
     const listEl = document.getElementById('itinerary-list');
     if (!listEl) return;
     listEl.innerHTML = `<div class="skeleton h-24"></div><div class="skeleton h-24"></div>`;
@@ -6725,7 +6699,7 @@ async function renderItinerary(params) {
       // Stays expand to one entry per night, so the hotel shows up in the plan
       // on EVERY day of the stay (and each day only counts that night's share).
       let items = expandStayItems(await fetchItinerary(tripId, null), { timezone: trip?.timezone });
-      if (isStale(token)) return;
+      if (isStale(token) || loadVersion !== itineraryLoadVersion) return;
       if (!showAll) items = items.filter(i => i.date === selectedDate);
       if (showAll) {
         items.sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.order || 0) - (b.order || 0));
@@ -6862,16 +6836,16 @@ async function renderItinerary(params) {
       if (editMode) {
         try {
           const Sortable = (await import('https://esm.sh/sortablejs@1.15.3')).default;
+          if (loadVersion !== itineraryLoadVersion || isStale(token)) return;
           const wire = (container, day) => {
             sortables.push(Sortable.create(container, {
               animation: 180,
+              draggable: '.itin-card:not(.itin-card--stay-return):not(.itin-card--departure)',
               handle: '.itin-card',
               // virtual "กลับเข้าพัก" night cards are not real items — never drag them
               filter: 'button, .itin-card--stay-return',
               onEnd: async () => {
-                const newOrder = Array.from(container.querySelectorAll('[data-id]'))
-                  .map(node => node.dataset.id)
-                  .filter(id => !String(id).includes('@stay-') && !String(id).includes('@leave-'));
+                const newOrder = reorderedCardIds(container);
                 const tLoad = toast.loading(th('กำลังจัดลำดับ...', 'Reordering...'));
                 try {
                   // “ดูทั้งหมด” keeps one list per day, so a drag can never move a
@@ -6896,7 +6870,7 @@ async function renderItinerary(params) {
       initReveal(listEl);
       await refreshMap(items);
     } catch (e) {
-      if (isStale(token)) return;
+      if (isStale(token) || loadVersion !== itineraryLoadVersion) return;
       console.error(e);
       listEl.innerHTML = `<div class="card p-4 text-center"><p class="text-sm font-semibold" style="color:var(--danger);">${escapeHtml(e.message)}</p><button id="itin-retry" class="btn btn-secondary btn-sm mt-3">${icon('refresh-cw', 'w-4 h-4')} ${th('ลองใหม่','Retry')}</button></div>`;
       bind('itin-retry', 'click', loadItems);
@@ -6962,10 +6936,9 @@ async function renderItinerary(params) {
 
     const hasEstimate = Number(it.estimateAmount) > 0;
     const isStay = stayNights(it) > 0;
-    // Duration & travel can be typed in minutes OR hours — whichever is easier.
+    // Duration can be typed in minutes OR hours.
     const toUnit = (mins) => { const m = Number(mins) || 0; return m >= 60 ? { unit: 'hr', value: Math.round((m / 60) * 100) / 100 } : { unit: 'min', value: m }; };
     const durInit = toUnit(it.durationMinutes ?? 60);
-    const travelInit = toUnit(it.travelToNextMinutes ?? 0);
     const initPayer = it.estimatePayerPending ? '__pending' : (it.estimatePayerId || currentUser.uid);
     const editorPayers = planPayerIds(it).map(id => members.find(m => m.id === id)?.displayName).filter(Boolean);
     // ONE category for both sides (a request): the expense group this place bills
@@ -6982,7 +6955,7 @@ async function renderItinerary(params) {
           </div>
         </div>
 
-        <form id="itinerary-form" class="space-y-4">
+        <form id="itinerary-form" class="space-y-4 itinerary-form">
           <div class="input-group"><label class="input-label">${th('ชื่อสถานที่','Place name')} *</label><input id="it-title" class="input" required autocomplete="off" placeholder="${th('เช่น ทะเลสาบคาวากุจิโกะ','e.g. Lake Kawaguchi')}" value="${escapeHtml(it.title || '')}"></div>
 
           <div class="grid grid-cols-2 gap-3">
@@ -6990,22 +6963,13 @@ async function renderItinerary(params) {
             <div class="input-group"><label class="input-label">${th('เวลาเริ่ม','Start time')} *</label><input id="it-time" class="input" type="time" value="${it.startAt ? dayjs(it.startAt).tz(trip?.timezone || 'Asia/Bangkok').format('HH:mm') : '09:00'}" required></div>
           </div>
 
-          <div class="grid grid-cols-3 gap-3">
+          <div class="grid grid-cols-2 gap-3">
             <div class="input-group"><label class="input-label">${th('ระยะเวลา','Duration')}</label>
               <div class="unit-input-row">
                 <input id="it-duration" class="input" type="number" min="0" step="${durInit.unit === 'hr' ? '0.25' : '1'}" value="${durInit.value}">
                 <select id="it-duration-unit" class="input unit-select" aria-label="${th('หน่วย','Unit')}">
                   <option value="min" ${durInit.unit === 'min' ? 'selected' : ''}>${th('นาที','min')}</option>
                   <option value="hr" ${durInit.unit === 'hr' ? 'selected' : ''}>${th('ชั่วโมง','hr')}</option>
-                </select>
-              </div>
-            </div>
-            <div class="input-group"><label class="input-label">${th('เดินทางต่อ','Travel')}</label>
-              <div class="unit-input-row">
-                <input id="it-travel" class="input" type="number" min="0" step="${travelInit.unit === 'hr' ? '0.25' : '1'}" value="${travelInit.value}">
-                <select id="it-travel-unit" class="input unit-select" aria-label="${th('หน่วย','Unit')}">
-                  <option value="min" ${travelInit.unit === 'min' ? 'selected' : ''}>${th('นาที','min')}</option>
-                  <option value="hr" ${travelInit.unit === 'hr' ? 'selected' : ''}>${th('ชั่วโมง','hr')}</option>
                 </select>
               </div>
             </div>
@@ -7135,7 +7099,7 @@ async function renderItinerary(params) {
             </div>
           </div>
 
-          <div class="flex gap-2">
+          <div class="flex gap-2 itinerary-submit-row">
             <button type="submit" id="it-submit" class="btn btn-primary flex-1">${icon('save', 'w-4 h-4')} ${isEdit ? t('save') : t('add')}</button>
             ${isEdit ? `<button type="button" id="it-delete" class="btn btn-danger-quiet">${icon('trash-2', 'w-4 h-4')}</button>` : ''}
           </div>
@@ -7229,7 +7193,7 @@ async function renderItinerary(params) {
     document.getElementById('it-estimate-currency')?.addEventListener('change', updateStaySummary);
     updateStaySummary();
 
-    /* ---- duration / travel in minutes OR hours (a request) ---- */
+    /* ---- duration in minutes OR hours ---- */
     const bindUnit = (inputId, unitId) => {
       const input = document.getElementById(inputId);
       const sel = document.getElementById(unitId);
@@ -7241,7 +7205,6 @@ async function renderItinerary(params) {
       });
     };
     bindUnit('it-duration', 'it-duration-unit');
-    bindUnit('it-travel', 'it-travel-unit');
     const readMinutes = (inputId, unitId) => parseDurationInput(
       Number(document.getElementById(inputId)?.value) || 0,
       document.getElementById(unitId)?.value === 'hr' ? 'hours' : 'minutes'
@@ -7332,7 +7295,6 @@ async function renderItinerary(params) {
           date,
           startAt,
           durationMinutes: readMinutes('it-duration', 'it-duration-unit') || 60,
-          travelToNextMinutes: readMinutes('it-travel', 'it-travel-unit') || 0,
           coordinates: coords,
           address: document.getElementById('it-address').value.trim(),
           googleMapsUrl: document.getElementById('it-maps-url').value.trim(),
@@ -7677,13 +7639,11 @@ async function renderExpenses(params) {
       <div id="exp-group-avg" class="group-avg-strip mb-2"></div>
       <p id="exp-group-note" class="exp-summary-note" hidden></p>
 
-      <!-- v46: the filter surface is one framed panel with a fixed shape at every
-           width — status, then the category the reader is most likely to want,
-           then (on request) payment method, cards and the list tools. On a phone
-           the two chip rows plus one compact control row are all that show until
-           “ตัวเลือกเพิ่มเติม” is tapped, so the list itself starts a screen earlier
-           instead of three chip rows further down. -->
       <div class="expense-filter-bar" id="expense-filter-bar" role="region" aria-label="${th('ตัวกรองค่าใช้จ่าย','Expense filters')}">
+        <div class="expense-filter-heading">
+          <div><h2>${th('ตัวกรองและมุมมอง','Filters & view')}</h2><p>${th('เลือกดูรายการที่ต้องการ','Choose which expenses to show')}</p></div>
+          <span class="expense-filter-summary" data-expense-filter-summary aria-live="polite"></span>
+        </div>
         <div class="expense-filter-row expense-filter-row--primary">
           <div class="expense-filter-group expense-filter-group--status">
             <span class="expense-filter-label">${th('สถานะ','Status')}</span>
@@ -7705,12 +7665,7 @@ async function renderExpenses(params) {
             </div>
           </div>
         </div>
-        <!-- “ตัวเลือกเพิ่มเติม” sits directly under the two always-visible rows: what
-             it reveals opens below the thumb that tapped it, not above. -->
-        <div class="expense-filter-row expense-filter-row--more">
-          <button type="button" id="expense-more-filters" class="btn btn-ghost btn-sm expense-more-filters" aria-expanded="false" aria-controls="expense-pay-controls expense-extra-controls">${icon('sliders-horizontal', 'w-4 h-4')} <span data-more-label>${th('ตัวเลือกเพิ่มเติม','More options')}</span> <span data-expense-filter-summary></span> ${icon('chevron-down', 'w-4 h-4')}</button>
-        </div>
-        <!-- วิธีจ่าย + บัตร — one tap away on a phone, always visible on a desk -->
+        <!-- Payment method and conditional card filter -->
         <div class="expense-filter-row expense-filter-row--pay" id="expense-pay-controls">
           <div class="expense-filter-group expense-filter-group--method">
             <span class="expense-filter-label">${th('วิธีจ่าย','Payment')}</span>
@@ -7804,30 +7759,6 @@ async function renderExpenses(params) {
     applyFilterRender();
   }));
 
-  /**
-   * v46: one disclosure for the two secondary filter rows. On a phone the payment
-   * filters and the list tools are folded behind “ตัวเลือกเพิ่มเติม” (they were
-   * two more chip rows between the reader and their first bill); from 640px up
-   * CSS keeps both rows open, so this handler is only reachable on a phone — and
-   * the `is-open` class is what makes the rows appear there.
-   */
-  function setFilterBarExpanded(expanded) {
-    const bar = document.getElementById('expense-filter-bar');
-    const button = document.getElementById('expense-more-filters');
-    if (!bar) return;
-    bar.classList.toggle('is-open', expanded);
-    button?.setAttribute('aria-expanded', String(expanded));
-    const label = button?.querySelector('[data-more-label]');
-    if (label) label.textContent = expanded ? th('ย่อตัวเลือก','Fewer options') : th('ตัวเลือกเพิ่มเติม','More options');
-  }
-  bind('expense-more-filters', 'click', () => {
-    const bar = document.getElementById('expense-filter-bar');
-    const expanded = !bar?.classList.contains('is-open');
-    setFilterBarExpanded(expanded);
-    // The tools panel keeps its own state class (it is also opened by code that
-    // reveals it, e.g. after a filter is chosen).
-    document.getElementById('expense-extra-controls')?.classList.toggle('is-open', expanded);
-  });
   document.querySelectorAll('#expense-filters .chip, #method-filters .chip, #cat-filters .chip').forEach(btn => btn.setAttribute('aria-pressed', String(btn.classList.contains('chip-active'))));
 
   bind('activity-btn', 'click', () => openActivitySheet(tripId, { isAdmin }));
@@ -7888,7 +7819,7 @@ async function renderExpenses(params) {
     queueIcons();
   }
 
-  /** The “ตัวเลือกเพิ่มเติม” button names the filter that is currently on. */
+  /** Summarize active filters next to the filter heading. */
   function updateFilterSummary() {
     const summary = document.querySelector('[data-expense-filter-summary]');
     if (!summary) return;
@@ -14107,8 +14038,8 @@ async function runScheduleRepair(tripId, timezone) {
     title: th('จัดเวลาแผนเดินทางใหม่?','Repair the schedule?'),
     message: th('ระบบจะปรับเวลาเริ่ม/สิ้นสุดของแต่ละสถานที่ให้ต่อเนื่องกัน ลำดับสถานที่ไม่เปลี่ยน',
       'Start and end times will be re-chained. The visit order does not change.'),
-    detail: th('วันที่ 15 ม.ค. เริ่ม 20:50 • 16 ม.ค. ถึง 07:45 • ทุกวันออกจากที่พัก 07:00 • 22 ม.ค. เช็คอิน 21:00 • เติมระยะเวลาเที่ยวและเวลาเดินทางให้ช่องที่ว่าง',
-      '15 Jan 20:50 • 16 Jan arrives 07:45 • every day starts 07:00 • 22 Jan check-in 21:00 • empty visit/travel durations filled'),
+    detail: th('วันที่ 15 ม.ค. เริ่ม 20:50 • 16 ม.ค. ถึง 07:45 • ทุกวันออกจากที่พัก 07:00 • 22 ม.ค. เช็คอิน 21:00 • เติมระยะเวลาเที่ยวให้ช่องที่ว่าง',
+      '15 Jan 20:50 • 16 Jan arrives 07:45 • every day starts 07:00 • 22 Jan check-in 21:00 • empty visit durations filled'),
     confirmText: th('จัดเวลาเลย','Repair now'),
     icon: 'clock'
   });
@@ -14399,8 +14330,8 @@ async function renderSettings(params) {
       ${isJan2026Plan ? `<div class="card p-4 space-y-3" id="schedule-repair-card" data-settings-section="advanced">
         <h3 class="font-semibold flex items-center gap-2">${th('จัดเวลาแผนเดินทาง','Repair the schedule')}</h3>
         <p class="text-xs text-[var(--text-secondary)]">
-          ${th('ตั้งเวลาเริ่มเที่ยวแต่ละวันเป็น 07:00 ไล่เวลาสถานที่ถัดไปให้ต่อเนื่องกัน (ระยะเวลา + เวลาเดินทาง) โดยไม่สลับลำดับสถานที่ • เติมระยะเวลาเที่ยว/เดินทางในช่องเดิมให้สถานที่ที่ยังว่างอยู่ (ไม่ทับค่าที่ตั้งไว้) • ตรึงเที่ยวบิน 15 ม.ค. 20:50–22:40 / 16 ม.ค. 00:25–07:45 และเช็คอิน 22 ม.ค. 21:00',
-               'Starts every sightseeing day at 07:00 and chains the following stops (duration + travel) without reordering anything. Fills empty visit/travel durations in the existing fields (typed values are kept). Pins the 15 Jan 20:50–22:40 and 16 Jan 00:25–07:45 flights and the 22 Jan 21:00 check-in.')}
+          ${th('ตั้งเวลาเริ่มเที่ยวแต่ละวันเป็น 07:00 ไล่เวลาสถานที่ถัดไปให้ต่อเนื่องกัน (ระยะเวลาสถานที่) โดยไม่สลับลำดับสถานที่ • เติมระยะเวลาเที่ยวในช่องเดิมให้สถานที่ที่ยังว่างอยู่ (ไม่ทับค่าที่ตั้งไว้) • ตรึงเที่ยวบิน 15 ม.ค. 20:50–22:40 / 16 ม.ค. 00:25–07:45 และเช็คอิน 22 ม.ค. 21:00',
+               'Starts every sightseeing day at 07:00 and chains the following stops (visit duration) without reordering anything. Fills empty visit durations in the existing fields (typed values are kept). Pins the 15 Jan 20:50–22:40 and 16 Jan 00:25–07:45 flights and the 22 Jan 21:00 check-in.')}
         </p>
         <button id="run-schedule-repair" type="button" class="btn btn-secondary w-full" ${perms.canEditItinerary ? '' : 'disabled'}>
           ${icon('clock', 'w-4 h-4')} ${th('จัดเวลาให้ต่อเนื่อง','Make the times continuous')}
@@ -15006,8 +14937,8 @@ async function renderSettings(params) {
       const report = await runScheduleRepair(tripId, trip?.timezone);
       if (report && out) {
         out.innerHTML = `${icon('circle-check', 'w-3.5 h-3.5')} ${th(
-          `อัปเดต ${report.updated} รายการ • เพิ่มใหม่ ${report.created} • เติมเวลาเที่ยว ${report.filledDurations || 0} • เติมเวลาเดินทาง ${report.filledTravel || 0} • ครอบคลุม ${report.days} วัน`,
-          `Updated ${report.updated} items • created ${report.created} • visit times filled ${report.filledDurations || 0} • travel times filled ${report.filledTravel || 0} • ${report.days} days`) }`;
+          `อัปเดต ${report.updated} รายการ • เพิ่มใหม่ ${report.created} • เติมเวลาเที่ยว ${report.filledDurations || 0} • ครอบคลุม ${report.days} วัน`,
+          `Updated ${report.updated} items • created ${report.created} • visit times filled ${report.filledDurations || 0} • ${report.days} days`) }`;
         queueIcons();
       }
     } finally {
@@ -16332,7 +16263,6 @@ async function renderIdeas(params) {
             date,
             startAt: dayjs.tz(`${date} ${startAt || '09:00'}`, 'YYYY-MM-DD HH:mm', trip?.timezone || 'Asia/Bangkok').toDate(),
             durationMinutes: 60,
-            travelToNextMinutes: 0,
             category,
             address: idea.address || '',
             coordinates: idea.coordinates || '',
@@ -17230,7 +17160,6 @@ async function renderExplore(params) {
             date: draft.date,
             startAt: new Date(`${draft.date}T${draft.startAt || '09:00'}`),
             durationMinutes: draft.durationMinutes,
-            travelToNextMinutes: 0,
             category: draft.category,
             address: draft.address,
             coordinates: draft.coordinates || '',

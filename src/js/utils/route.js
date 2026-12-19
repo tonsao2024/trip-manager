@@ -138,22 +138,6 @@ export function optimizeDayOrder(items = [], { keepFirst = true, roundTripSpeedK
   };
 }
 
-/**
- * Suggest `travelToNextMinutes` values for an ordered list
- * (≈30 km/h city average + 10 min buffer, min 5 min).
- */
-export function suggestTravelMinutes(items = [], { speedKmh = 30, bufferMinutes = 10, minMinutes = 5 } = {}) {
-  const out = {};
-  for (let i = 0; i < items.length - 1; i++) {
-    const a = items[i];
-    const b = items[i + 1];
-    if (!hasCoords(a) || !hasCoords(b)) continue;
-    const km = haversineKm(a.coordinates, b.coordinates);
-    out[a.id] = Math.max(minMinutes, Math.round((km / speedKmh) * 60) + bufferMinutes);
-  }
-  return out;
-}
-
 /** Google Maps deep-link for the whole day (max 10 waypoints is plenty). */
 export function dayDirectionsUrl(items = [], { travelMode = 'driving' } = {}) {
   const points = (items || [])

@@ -315,7 +315,6 @@ async function addItineraryItemInner(tripId, data, userId) {
     date: data.date,
     startAt: data.startAt,
     durationMinutes: duration,
-    travelToNextMinutes: data.travelToNextMinutes || 0,
     endAt: dayjs(data.startAt).add(duration, 'minute').toDate(),
     order: maxOrder + 1,
     category: data.category || 'general',
@@ -357,6 +356,7 @@ async function updateItineraryItemInner(tripId, itemId, updates, userId) {
   }
   const clean = { ...updates };
   delete clean.id;
+  delete clean.travelToNextMinutes; // Legacy data is retained but no longer edited or used.
   if (clean.groupIds != null) clean.groupIds = (Array.isArray(clean.groupIds) ? clean.groupIds : []).filter(Boolean).map(String);
   if (clean.coordinates != null) clean.coordinates = normalizeCoordString(clean.coordinates);
   if (clean.startAt && clean.durationMinutes != null) {
@@ -430,7 +430,6 @@ async function batchUpdateScheduleInner(tripId, items, userId) {
       endAt: item.endAt,
       order: item.order,
       durationMinutes: item.durationMinutes,
-      travelToNextMinutes: item.travelToNextMinutes,
       updatedBy: userId,
       updatedAt: serverTimestamp(),
       version: (item.version || 0) + 1
@@ -442,7 +441,7 @@ async function batchUpdateScheduleInner(tripId, items, userId) {
 /**
  * Re-chain the stops that follow an edited place, so a day never “jumps”:
  * the edited stop keeps the time the user typed, and every later stop starts
- * when the previous one ends (+ travel time). Visit order is untouched.
+ * when the previous one ends. Visit order is untouched.
  */
 async function rescheduleDayInner(tripId, dateStr, changedItemId, userId) {
   const items = await fetchItinerary(tripId, dateStr, { fresh: true });
@@ -494,7 +493,7 @@ async function bulkCreateItineraryItemsInner(tripId, items, userId, { onProgress
   for (const it of items) {
     const ref = doc(collection(db, `trips/${tripId}/itineraryItems`));
     const duration = Number(it.durationMinutes) || 60;
-    const { _row, ...rest } = it;
+    const { _row, travelToNextMinutes: _legacyTravel, ...rest } = it;
     batch.set(ref, {
       ...rest,
       durationMinutes: duration,

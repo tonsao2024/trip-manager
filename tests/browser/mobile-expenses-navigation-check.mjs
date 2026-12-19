@@ -47,11 +47,7 @@ try {
           const report = await page.evaluate(() => {
             const root = document.querySelector('#expenses-view');
             const viewport = document.documentElement.clientWidth;
-            // v46: the summary is the hero total + 3 fact tiles, and the payment
-            // filters fold behind “ตัวเลือกเพิ่มเติม” — so open it first, exactly
-            // as a reader would, before checking that nothing is clipped.
-            const more = root.querySelector('#expense-more-filters');
-            if (more?.getAttribute('aria-expanded') !== 'true') more?.click();
+            // Every filter family is visible without a disclosure.
             const filters = [...root.querySelectorAll('#expense-filters .chip, #cat-filters .chip, #method-filters .chip, .expense-filter-row--pay .chip')];
             const tiles = [...root.querySelectorAll('.exp-summary-facts .kpi-mini')];
             const clips = [...filters, ...tiles].filter(el => {

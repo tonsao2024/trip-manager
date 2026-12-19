@@ -1,5 +1,5 @@
 // Unit tests for Smart Scheduling - run with node --test or in browser console
-import { recalculateSchedule, detectOverlaps, calculateEndAt, calculateNextStart } from '../../src/js/utils/scheduling.js';
+import { recalculateSchedule, detectOverlaps, calculateEndAt } from '../../src/js/utils/scheduling.js';
 import { dayjs } from '../../src/js/utils/date.js';
 
 function assert(cond, msg) { if (!cond) throw new Error(msg); }
@@ -17,7 +17,7 @@ export function testScheduling() {
   // Change duration of first item
   const recalc = recalculateSchedule(items, '1', { newDuration: 90 });
   assert(recalc[0].durationMinutes === 90, 'Duration should update');
-  assert(dayjs(recalc[1].startAt).isSame(dayjs(base).add(90+15, 'minute')), 'Next start should shift');
+  assert(dayjs(recalc[1].startAt).isSame(dayjs(base).add(90, 'minute')), 'Next start should shift');
   console.log('✓ recalculateSchedule duration change');
 
   // Detect overlap
@@ -55,8 +55,8 @@ export function testScheduling() {
     { id: 'm3', order: 2, startAt: new Date('2027-01-17T12:00:00'), durationMinutes: 30 }
   ];
   const r3 = recalculateSchedule(mixed, 'm1', { newDuration: 90 });
-  assert(dayjs(r3[1].startAt).isSame(dayjs(base).add(105, 'minute')), 'an untimed stop is scheduled right after the previous one');
-  assert(dayjs(r3[2].startAt).isSame(dayjs(base).add(115, 'minute')), 'chaining continues through it');
+  assert(dayjs(r3[1].startAt).isSame(dayjs(base).add(90, 'minute')), 'an untimed stop is scheduled right after the previous one');
+  assert(dayjs(r3[2].startAt).isSame(dayjs(base).add(90, 'minute')), 'chaining continues through it');
   console.log('✓ chaining still works on timed days');
 
   // Editing a non-first stop's start time: the edited stop must keep the time
@@ -72,14 +72,14 @@ export function testScheduling() {
   assert(dayjs(r4[0].startAt).isSame(dayjs(base)), 'previous stop is untouched');
   assert(dayjs(r4[1].startAt).isSame(dayjs('2027-01-17T11:00:00')), 'edited stop keeps the start time the user typed');
   assert(dayjs(r4[1].endAt).isSame(dayjs('2027-01-17T11:30:00')), 'edited stop endAt is recalculated from its own start');
-  assert(dayjs(r4[2].startAt).isSame(dayjs('2027-01-17T11:40:00')), 'next stop chains from the edited stop (11:00 + 30m + 10m travel)');
-  assert(dayjs(r4[2].endAt).isSame(dayjs('2027-01-17T12:25:00')), 'next stop endAt follows');
+  assert(dayjs(r4[2].startAt).isSame(dayjs('2027-01-17T11:30:00')), 'next stop chains from the edited stop (11:00 + 30m; legacy travel is ignored)');
+  assert(dayjs(r4[2].endAt).isSame(dayjs('2027-01-17T12:15:00')), 'next stop endAt follows');
   console.log('✓ editing a non-first stop keeps its start time');
 
   // Explicit newStartAt on a non-first stop must also win over the chained value.
   const r5 = recalculateSchedule(items, '2', { newStartAt: new Date('2027-01-17T11:00:00') });
   assert(dayjs(r5[1].startAt).isSame(dayjs('2027-01-17T11:00:00')), 'newStartAt is kept for a non-first stop');
-  assert(dayjs(r5[2].startAt).isSame(dayjs('2027-01-17T11:40:00')), 'following stops chain from the explicit new start');
+  assert(dayjs(r5[2].startAt).isSame(dayjs('2027-01-17T11:30:00')), 'following stops chain from the explicit new start');
   console.log('✓ newStartAt respected for non-first stop');
 
   console.log('All scheduling tests passed');

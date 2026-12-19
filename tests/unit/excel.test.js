@@ -213,3 +213,11 @@ export function testExcelBlankPayerIsNotAssigned() {
   imp = importItineraryRows([{ ...place, 'Paid By': 'ไม่มีชื่อนี้' }], { trip, members, lang: 'th' });
   if (!imp.errors.length || imp.items.length) throw new Error('unknown plan payer must be an error row');
 }
+
+export function testLegacyTravelColumnIsIgnored() {
+  assert(!ITINERARY_COLUMNS.some(c => c.key === 'travelToNextMinutes'), 'template omits travel column');
+  const row = itineraryItemToRow({ title: 'A', date: '2027-01-17', travelToNextMinutes: 90 });
+  assert(!('travelToNextMinutes' in row), 'export omits legacy travel');
+  const result = importItineraryRows([{ Date: '2027-01-17', 'Place Name': 'A', 'Travel Time (min)': 90 }], { trip: { timezone: 'Asia/Bangkok' } });
+  assert(result.items.length === 1 && !('travelToNextMinutes' in result.items[0]), 'old files import without applying travel');
+}

@@ -95,7 +95,6 @@ export function expandStayItems(items, { returnTime = '21:00', departureTime = '
           startAt,
           endAt: dayjs(startAt).add(30, 'minute').toDate(),
           durationMinutes: 30,
-          travelToNextMinutes: 0,
           order: 9000 + k,
           status: it.status || 'planned'
         });
@@ -113,7 +112,6 @@ export function expandStayItems(items, { returnTime = '21:00', departureTime = '
         startAt: leaveAt,
         endAt: dayjs(leaveAt).add(15, 'minute').toDate(),
         durationMinutes: 0,
-        travelToNextMinutes: 0,
         order: -9000 + k,
         status: 'planned',
         stayNightMinor: 0,

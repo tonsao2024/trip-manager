@@ -3366,3 +3366,17 @@ input[type="file"]::file-selector-button:hover { background: var(--surface-3); b
   .notify-row-del { width: 40px; height: 40px; }
   .notify-status-value { font-size: 12px; }
 }
+
+/* Keep itinerary actions available throughout the scrollable place editor. */
+.bottom-sheet-content .itinerary-form .itinerary-submit-row {
+  position: sticky;
+  bottom: 0;
+  z-index: 30;
+  padding: 10px 8px max(10px, env(safe-area-inset-bottom));
+  background: var(--surface);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 -8px 24px rgba(15, 23, 42, 0.12);
+}
+.itinerary-form .itinerary-submit-row .btn { min-height: 44px; }
+.itinerary-form .input, .itinerary-form .tile { scroll-margin-bottom: 118px; }
