@@ -586,14 +586,19 @@ export function groupOpenDebtsByPayer(ledger = [], transactions = []) {
   };
   const ensureRecipient = (from, to) => {
     const payer = ensurePayer(from);
-    if (!payer.recipients.has(to)) payer.recipients.set(to, { to, grossMinor: 0, netMinor: 0, items: [] });
+    if (!payer.recipients.has(to)) payer.recipients.set(to, { to, grossMinor: 0, netMinor: 0, paidMinor: 0, items: [] });
     return payer.recipients.get(to);
   };
 
+  // Open bills count toward gross; paid bills stay listed (paidMinor) so the list keeps the full picture.
   for (const e of ledger || []) {
-    if (!e?.from || !e?.to || e.from === e.to || !(e.remainingMinor > 0)) continue;
+    if (!e?.from || !e?.to || e.from === e.to) continue;
+    const open = e.remainingMinor > 0;
+    const paid = (Number(e.settledMinor) || 0) > 0;
+    if (!open && !paid) continue;
     const row = ensureRecipient(e.from, e.to);
-    row.grossMinor += e.remainingMinor;
+    if (open) row.grossMinor += e.remainingMinor;
+    if (paid) row.paidMinor += e.settledMinor;
     row.items.push(e);
   }
   for (const [key, amount] of netOf) {

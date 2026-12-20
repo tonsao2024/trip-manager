@@ -10488,9 +10488,12 @@ async function renderSettlement(params) {
    * Viewer-relative sign: “+” = money coming to you, “−” = money you send.
    * When the viewer is not part of a pair, the signs follow the payer of that row.
    */
+  /**
+   * Sign from the point of view of the person whose block this row sits in (the payer):
+   * “−” = that person pays this bill, “+” = that person receives it. Independent of who
+   * is logged in, so the same bill reads the same for everyone looking at that block.
+   */
   function signedEdge(edge, payerId) {
-    const viewerIds = new Set(myMemberIds(state.members, currentUser?.uid));
-    if (viewerIds.has(edge.from) || viewerIds.has(edge.to)) return viewerIds.has(edge.to);
     return edge.to === payerId;
   }
 
@@ -10514,11 +10517,13 @@ async function renderSettlement(params) {
         ? `<span class="tx-bill-status tx-bill-status--partly">${th('จ่ายแล้วบางส่วน', 'Partly paid')}</span>`
         : `<span class="tx-bill-status">${th('ค้างจ่าย', 'Open')}</span>`;
     const amount = settled ? edge.amountMinor : edge.remainingMinor;
+    const stamp = settled ? `<span class="tx-stamp-paid">${th('จ่ายแล้ว', 'Paid')}</span>` : '';
     return `<div class="tx-bill-row ${stateClass}">
       ${pickable ? `<input type="checkbox" class="tx-pick-item" data-pick-item data-pick-from="${escapeHtml(edge.from)}" data-pick-to="${escapeHtml(edge.to)}" data-pick-id="${escapeHtml(edge.expenseId)}" data-pick-amount="${edge.remainingMinor}" aria-label="${escapeHtml(th(`เลือก ${edge.title || 'รายการ'}`, `Select ${edge.title || 'item'}`))}">` : '<span class="tx-pick-spacer" aria-hidden="true"></span>'}
       <div class="min-w-0 flex-1">
         <div class="tx-source-title">${expenseLink({ expenseId: edge.expenseId, title: edge.title })}${edge.estimated ? ` <span class="rcpt-mini-badge rcpt-mini-badge--est">${th('ประมาณการ','est.')}</span>` : ''}</div>
         <div class="tx-source-meta">${escapeHtml(shortDay(edge.date))} · ${status}</div>
+        ${stamp}
       </div>
       <span class="tx-signed ${incoming ? 'is-plus' : 'is-minus'}">${incoming ? '+' : '−'}${moneyPair(amount)}</span>
     </div>`;
@@ -10540,7 +10545,7 @@ async function renderSettlement(params) {
           <button class="btn btn-ghost btn-sm tx-tool-btn" data-tx-toggle="close" type="button">${icon('fold-vertical', 'w-3.5 h-3.5')} ${th('ย่อทั้งหมด','Collapse all')}</button>
         </div>
       </div>
-      <p class="tx-legend text-xs text-[var(--text-secondary)] mb-3">${th('ยอดด้านบนคือยอดสุทธิหลังหักกลบ · กดรายละเอียดเพื่อดูทุกบิล (+ ได้รับ / − จ่าย)','Top amounts are netted. Open details to see every bill (+ received / − sent).')}</p>
+      <p class="tx-legend text-xs text-[var(--text-secondary)] mb-3">${th('ยอดด้านบนคือยอดสุทธิหลังหักกลบ · ในแต่ละกลุ่ม − คือที่คนนั้นต้องจ่าย และ + คือที่คนนั้นได้รับ','Top amounts are netted. Open details to see every bill (+ received / − sent).')}</p>
       <div class="tx-list" id="tx-list">${payerGroups.map((group, index) => {
         const from = state.membersMap[group.from] || {};
         return `<section class="tx-payer-group" data-tx-payer="${escapeHtml(group.from)}" style="--tx-accent:${escapeHtml(settleAccent(from.color, index))}">
@@ -10566,7 +10571,7 @@ async function renderSettlement(params) {
                     <span class="avatar" style="${avatarStyle(to.color)};width:28px;height:28px;font-size:12px;">${to.photoURL ? `<img decoding="async" src="${escapeHtml(to.photoURL)}" class="w-full h-full rounded-full object-cover" alt="">` : escapeHtml(getInitials(to.displayName || ''))}</span>
                     <span class="min-w-0"><small>${th('โอนให้','Pay to')}</small><b class="block truncate">${escapeHtml(to.displayName || th('สมาชิก','Member'))}</b></span>
                   </button>
-                  <div class="tx-recipient-amount">${recipient.netMinor > 0 ? moneyPair(recipient.netMinor) : `<span class="tx-zero-net">${th('สุทธิ 0', 'Net 0')}</span>`}${recipient.grossMinor > 0 ? `<small class="tx-gross-line">${th('ค้างรวมก่อนหักกลบ', 'Open before offset')} ${money(recipient.grossMinor)}</small>` : ''}</div>
+                  <div class="tx-recipient-amount">${recipient.netMinor > 0 ? moneyPair(recipient.netMinor) : recipient.paidMinor > 0 && recipient.grossMinor <= 0 ? `<span class="tx-stamp-paid">${th('จ่ายแล้วทั้งหมด', 'All paid')}</span>` : `<span class="tx-zero-net">${th('สุทธิ 0', 'Net 0')}</span>`}${recipient.grossMinor > 0 ? `<small class="tx-gross-line">${th('ค้างรวมก่อนหักกลบ', 'Open before offset')} ${money(recipient.grossMinor)}</small>` : ''}</div>
                   <div class="tx-row-actions no-export">
                   ${canPay && recipient.netMinor > 0 ? `<button class="btn btn-secondary btn-sm no-export" type="button" data-settle-pay data-settle-from="${escapeHtml(group.from)}" data-settle-to="${escapeHtml(recipient.to)}" data-settle-amount="${recipient.netMinor}">${th('จ่ายแล้ว', 'Mark paid')}</button>` : ''}
                   </div>

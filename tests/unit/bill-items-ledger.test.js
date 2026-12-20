@@ -74,3 +74,13 @@ export function testZeroNetPairStillListsItsOpenBills() {
   eq(b.recipients.map(r => [r.to, r.grossMinor, r.netMinor]), [['A', 100, 0]], 'B to A');
   eq(b.totalMinor, 0, 'B net total');
 }
+
+export function testFullyPaidPairStaysListedWithPaidAmount() {
+  const ex = [{ id: 'p1', netTotalMinor: 200, payments: [{ memberId: 'A', amountMinor: 200 }], allocations: [{ memberId: 'A', amountMinor: 100 }, { memberId: 'B', amountMinor: 100 }] }];
+  const transfers = [{ id: 'tp', fromId: 'B', toId: 'A', amountMinor: 100, expenseIds: ['p1'], expenseItems: [{ expenseId: 'p1', amountMinor: 100 }] }];
+  const res = calculateSettlement(ex, [{ id: 'A' }, { id: 'B' }], transfers);
+  const groups = groupOpenDebtsByPayer(res.ledger, res.transactions);
+  const b = groups.find(g => g.from === 'B');
+  if (!b) throw new Error('paid payer must stay listed');
+  eq(b.recipients.map(r => [r.to, r.grossMinor, r.netMinor, r.paidMinor]), [['A', 0, 0, 100]], 'paid recipient');
+}
