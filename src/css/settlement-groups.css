@@ -86,3 +86,34 @@
   white-space: nowrap;
 }
 .tx-recipient-amount .tx-stamp-paid { margin-top: 0; font-size: 12px; }
+
+/* Keep collapsed transfers to one compact line on wider screens. Expanded
+   breakdowns still get the full width underneath the recipient and amount. */
+.tx-recipient-row,
+.tx-recipient-row + .tx-recipient-row {
+  padding: 6px 0 !important;
+}
+.tx-recipient-row::before { top: 7px; bottom: 7px; }
+
+@media (min-width: 541px) {
+  .tx-recipient-row {
+    grid-template-columns: minmax(120px, 1fr) minmax(0, auto) auto auto;
+    grid-template-areas: "who details amount act";
+    column-gap: 12px;
+  }
+  .tx-recipient-row .tx-details {
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+  }
+  .tx-recipient-row .tx-details > summary {
+    max-width: 100%;
+  }
+  .tx-recipient-row:has(.tx-details[open]) {
+    grid-template-areas: "who who amount act" "details details details details";
+  }
+  .tx-recipient-row:has(.tx-details[open]) .tx-details {
+    margin-top: 4px;
+    padding-left: 40px;
+  }
+}
