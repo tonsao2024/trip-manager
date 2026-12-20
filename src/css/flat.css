@@ -3266,7 +3266,6 @@ main#app { padding-top: 16px; padding-bottom: 24px; }
 #settlement-content > * + * { margin-top: 12px; }
 #settlement-content .card { padding: 14px; }
 #settlement-content .card-head { margin-bottom: 6px; }
-#settlement-content .net-summary-grid { gap: 6px; }
 #settlement-content .receipt-grid { gap: 12px; }
 #settlement-content .kpi-strip { gap: 6px; margin-bottom: 6px; }
 #settlement-content .card-summary-grid { gap: 6px; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); }

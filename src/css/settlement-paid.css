@@ -1,0 +1,52 @@
+/* Settlement page: distinct colour bands make the large sections easy to scan. */
+#settlement-content .settlement-heading-band {
+  --settle-heading-tone: #64748b;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-inline-start: 4px solid var(--settle-heading-tone);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--settle-heading-tone) 9%, var(--surface));
+  color: var(--text-strong);
+}
+#settlement-content .settlement-heading-band--blue { --settle-heading-tone: #3478d4; }
+#settlement-content .settlement-heading-band--amber { --settle-heading-tone: #d88920; }
+#settlement-content .settlement-heading-band--green { --settle-heading-tone: #17845d; }
+#settlement-content .settlement-heading-band--teal { --settle-heading-tone: #168c91; }
+#settlement-content .debt-map-heading h3,
+#settlement-content .debt-list-heading h4 {
+  border-inline-start: 4px solid #3478d4;
+  border-radius: 8px;
+  padding: 6px 10px;
+  background: color-mix(in srgb, #3478d4 9%, var(--surface));
+}
+#settlement-content .debt-list-heading h4 {
+  border-inline-start-color: #8357c5;
+  background: color-mix(in srgb, #8357c5 9%, var(--surface));
+}
+
+#settlement-content .tx-paid-items {
+  display: grid;
+  gap: 5px;
+  padding: 8px 9px;
+  border-inline-start: 3px solid #17845d;
+  border-radius: 8px;
+  background: color-mix(in srgb, #17845d 7%, var(--surface));
+}
+#settlement-content .tx-paid-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+}
+#settlement-content .tx-paid-item > span { display: flex; align-items: center; gap: 6px; }
+#settlement-content .tx-paid-item > b { flex: 0 0 auto; }
+
+@media (max-width: 520px) {
+  #settlement-content .settlement-heading-band { min-height: 32px; padding: 5px 8px; }
+  #settlement-content .tx-paid-item > span { flex-wrap: wrap; }
+}

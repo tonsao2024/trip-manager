@@ -2886,10 +2886,10 @@ console.log('\n▶ v17 booking import — paste a confirmation e-mail');
 
 console.log('\n▶ v18.2 — สรุปการโอน / โหมดกระทัดรัด / แผนที่หนี้ / กลุ่มย่อย / เฉลี่ยต่อคน');
 {
-  // ---- 7) the clear-bill page leads with a tap-through transfer summary ----
+  // ---- 7) the clear-bill page leads with the actionable remaining transfers ----
   await goto('#/trip/t1/settlement');
   await waitFor(() => q('#settle-views'), { label: 'settlement page' });
-  await waitFor(() => q('#settle-net .net-chip[data-settle-person]'), { timeout: 8000, label: 'net summary' }).catch(() => {});
+  await waitFor(() => q('#settle-overview'), { timeout: 8000, label: 'settlement overview' });
 
   // Simulate an expense written by another device after this page has already
   // populated its general expense cache. Recalculate must force a current read.
@@ -2903,11 +2903,11 @@ console.log('\n▶ v18.2 — สรุปการโอน / โหมดกร
   };
   fsdb.__seed(`trips/t1/expenses/${remoteExpenseId}`, remoteExpense);
   await click('#recalc-settle');
-  await waitFor(() => q('#settle-net .net-chip.is-in[data-settle-person="u2"]'),
+  await waitFor(() => q('#tx-list [data-tx-payer="u1"] [data-tx-recipient="u2"] .tx-recipient-person[data-settle-person="u2"]'),
     { timeout: 8000, label: 'non-admin payment credited after forced refresh' }).catch(() => {});
-  check(!!q('#settle-net .net-chip.is-in[data-settle-person="u2"]'), 'settlement: a remotely added non-admin payer appears as a creditor');
+  check(!!q('#tx-list [data-tx-payer="u1"] [data-tx-recipient="u2"] .tx-recipient-person[data-settle-person="u2"]'), 'settlement: the actionable transfer list directs the debtor to reimburse the non-admin payer');
   check(!!qa('#tx-list [data-settle-pay]').find(b => b.dataset.settleFrom === 'u1' && b.dataset.settleTo === 'u2'),
-    'settlement: the transfer list directs the debtor to reimburse that member');
+    'settlement: the transfer list offers an action for that remaining debt');
   check(!!q('#tx-list [data-tx-payer="u1"] .tx-payer-person[data-settle-person="u1"]'),
     'settlement: tapping the payer name opens that member’s expense list');
   check(!!q('#tx-list [data-tx-payer="u1"] [data-tx-recipient="u2"] .tx-recipient-person[data-settle-person="u2"]'),
@@ -2916,13 +2916,8 @@ console.log('\n▶ v18.2 — สรุปการโอน / โหมดกร
   check(new Set(payerGroupIds).size === payerGroupIds.length,
     'settlement: each payer is shown once with recipients nested beneath');
 
-  const chips = qa('#settle-net .net-chip[data-settle-person]');
-  check(chips.length >= 1, `settlement: a net chip per member (${chips.length})`);
-  check(!!q('#settle-net .net-chip.is-in') || !!q('#settle-net .net-chip.is-out'), 'settlement: net chips say who gets back / who pays');
-  check(/รับสุทธิ|จ่ายสุทธิ|เคลียร์แล้ว/.test(q('#settle-net')?.textContent || ''), 'settlement: each chip carries its verdict text');
-  // v26: the transfer summary says who each person pays / gets money back from
-  check(qa('#settle-net .net-chip-line').length > 0, 'settlement: transfer summary lists who pays whom under each chip');
-  check(!!q('#settle-net .net-summary-note'), 'settlement: transfer summary says when payers get their money back');
+  check(!q('#settle-net') && !document.querySelector('#settlement-content')?.textContent.includes('สรุปการโอน — ใครจ่ายใคร'),
+    'settlement: the duplicate transfer-summary section is removed from the clear-bill page');
   check(!!q('#settle-overview [data-settle-person]'), 'settlement: the overview member rows are tappable too');
   check(q('#settle-overview')?.tagName === 'SECTION' && !!q('#settle-overview .kpi-strip'),
     'settlement: overview cards remain visible outside the collapsible member list');
@@ -2934,13 +2929,14 @@ console.log('\n▶ v18.2 — สรุปการโอน / โหมดกร
   await click('#settle-overview [data-overview-details-toggle]');
   check(!q('#settle-overview-details')?.hidden, 'settlement: member details expand beneath the cards');
 
-  // Tapping a transfer-summary member goes directly to their itemized receipt.
-  await click(chips[0]);
-  await waitFor(() => q('.receipt-detail-body'), { label: 'itemized receipt from transfer summary' });
+  // Tapping a payer in the remaining-transfer list goes directly to their itemized receipt.
+  const payerReceiptLink = q('#tx-list [data-tx-payer="u1"] .tx-payer-person[data-settle-person="u1"]');
+  await click(payerReceiptLink);
+  await waitFor(() => q('.receipt-detail-body'), { label: 'itemized receipt from transfer list' });
   check(!q('#settle-person') && !!q('.receipt-detail-body [data-receipt-section="deduct"]'),
-    'settlement: transfer summary opens the expense list instead of another net-summary screen');
+    'settlement: the remaining-transfer list opens the expense receipt directly');
   check(!q('.receipt-detail-body')?.classList.contains('is-compact') && !qa('.receipt-detail-body .rcpt-extra[hidden]').length,
-    'settlement: summary opens every expense row in detailed mode');
+    'settlement: the payer receipt opens every expense row in detailed mode');
   check(!!q('#rd-close') && !!q('#rd-density [data-rd-density="compact"]'),
     'settlement: the itemized receipt sheet has close and density controls');
   check(!!q('#rd-density [data-rd-density="compact"]'), 'settlement: the receipt sheet has a compact toggle');
@@ -2951,8 +2947,8 @@ console.log('\n▶ v18.2 — สรุปการโอน / โหมดกร
     'settlement: compact mode is applied to the receipt');
   await click('#rd-close');
   await sleep(240);
-  // Even with compact mode persisted, a summary tap must reopen all item rows.
-  await click(chips[0]);
+  // Even with compact mode persisted, a transfer-list tap must reopen all item rows.
+  await click(payerReceiptLink);
   await waitFor(() => q('.receipt-detail-body'), { label: 'full itemized receipt despite compact preference' });
   check(!q('.receipt-detail-body')?.classList.contains('is-compact') && !qa('.receipt-detail-body .rcpt-extra[hidden]').length
     && !!q('#rd-density [data-rd-density="full"].active'),
@@ -3078,6 +3074,18 @@ console.log('\n▶ v18.2 — สรุปการโอน / โหมดกร
     await click(payButton);
     await waitFor(() => q('#tr-amount') && q('#tr-save'), { label: 'debt map payment sheet' });
     check(Number(q('#tr-amount').value) === available / 100, 'debt map: payment sheet is prefilled with the remaining amount');
+    check(!!q('#tr-select-bills'), 'settlement: payment sheet offers item-by-item bill selection');
+    await click('#tr-select-bills');
+    const billChoice = q('.tr-bill-choice');
+    check(!!billChoice && !q('#tr-bill-list').hidden, 'settlement: selecting bill mode reveals available expense shares');
+    if (billChoice) {
+      const billAmount = Number(billChoice.dataset.amount);
+      await click('.tr-bill-choice');
+      check(Number(q('#tr-amount').value) === billAmount / 100 && q('#tr-amount').readOnly,
+        'settlement: chosen bills set a read-only total from their shares');
+      await click('.tr-bill-choice');
+    }
+    await click('#tr-select-bills');
     const partial = Math.max(1, Math.floor(available / 2));
     q('#tr-amount').value = (partial / 100).toFixed(2);
     await click('#tr-save');
@@ -3088,6 +3096,26 @@ console.log('\n▶ v18.2 — สรุปการโอน / โหมดกร
     await goto('#/trip/t1/settlement');
     await click('#settle-views [data-view="debt-map"]');
     await waitFor(() => q('.debt-tx-row'), { label: 'debt map restored' });
+    const itemPay = q('.debt-tx-row [data-settle-pay]');
+    if (itemPay) {
+      const itemFrom = itemPay.dataset.settleFrom, itemTo = itemPay.dataset.settleTo;
+      await click(itemPay);
+      await waitFor(() => q('#tr-select-bills'), { label: 'selective payment sheet reopened' });
+      await click('#tr-select-bills');
+      const choice = q('.tr-bill-choice');
+      if (choice) {
+        const selectedExpenseId = choice.value;
+        await click(choice);
+        await click('#tr-save');
+        await waitFor(() => [...fsdb.__store.entries()].some(([key, value]) => key.startsWith('trips/t1/transfers/') && value.fromId === itemFrom && value.toId === itemTo && value.expenseIds?.includes(selectedExpenseId)), { label: 'selected bill payment saved' });
+        await waitFor(() => q('#paid-card .tx-paid-item .badge-completed'), { label: 'paid bill history with green status' });
+        check(q('#paid-card .tx-paid-item .badge-completed')?.textContent.includes('จ่ายแล้ว'), 'settlement: a selected bill remains visible with a green paid stamp');
+        const selectedRecord = [...fsdb.__store.entries()].find(([key, value]) => key.startsWith('trips/t1/transfers/') && value.fromId === itemFrom && value.toId === itemTo && value.expenseIds?.includes(selectedExpenseId));
+        if (selectedRecord) await fsdb.deleteDoc(fsdb.doc(null, selectedRecord[0]));
+        await click('#recalc-settle');
+        await waitFor(() => q('.debt-tx-row'), { label: 'settlement recalculated after test cleanup' });
+      }
+    }
   }
   const debtRows = qa('#settlement-content .debt-tx-row [data-settle-person]');
   check(debtRows.length >= 2, `debt map: payer and recipient names are tappable (${debtRows.length} targets)`);

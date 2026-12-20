@@ -58,7 +58,7 @@ export function testEveryMemberNetMatchesTheirTransfers() {
   let seed = 7;
   const rnd = n => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
   const people = ['P1', 'P2', 'P3', 'P4', 'P5'];
-  for (let round = 0; round < 60; round++) {
+  for (let round = 0; round < 1000; round++) {
     const expenses = [];
     const count = 1 + rnd(5);
     for (let e = 0; e < count; e++) {
