@@ -554,3 +554,67 @@ export function planTransfer({ expenses = [], transfers = [], fromId, toId, amou
   }));
   return { amountMinor: amount, expenseIds: selectedIds, expenseItems, remainingMinor: selectedTotal };
 }
+
+/**
+ * Payer → recipient rows for the settlement list, built from the open bill ledger
+ * rather than from netted transactions only.
+ *
+ * A pair whose debts offset to zero (or flip direction) has no netted transaction,
+ * but the bills behind it are still unpaid and must stay reachable so the person
+ * who owes can tick them. Each recipient row therefore carries both:
+ *   - `grossMinor`: the open bills the payer still owes this recipient (before offset)
+ *   - `netMinor`:   what remains after offset (0 when the pair nets to zero or the
+ *                   other way round)
+ * `totalMinor` is the payer's netted total, which equals the sum of their transactions.
+ *
+ * @param {Array} ledger        from settleEdges / calculateSettlement(...).ledger
+ * @param {Array} transactions  from settleByBill / calculateSettlement(...).transactions
+ * @returns {Array<{from:string,totalMinor:number,recipients:Array<{to:string,grossMinor:number,netMinor:number,items:Array}>}>}
+ */
+export function groupOpenDebtsByPayer(ledger = [], transactions = []) {
+  const netOf = new Map();
+  const addNet = (from, to, amount) => netOf.set(`${from}|${to}`, (netOf.get(`${from}|${to}`) || 0) + amount);
+  for (const t of transactions || []) {
+    const amount = Math.round(Number(t?.amountMinor) || 0);
+    if (!t?.from || !t?.to || t.from === t.to || amount <= 0) continue;
+    addNet(t.from, t.to, amount);
+  }
+  const payers = new Map();
+  const ensurePayer = (from) => {
+    if (!payers.has(from)) payers.set(from, { from, totalMinor: 0, recipients: new Map() });
+    return payers.get(from);
+  };
+  const ensureRecipient = (from, to) => {
+    const payer = ensurePayer(from);
+    if (!payer.recipients.has(to)) payer.recipients.set(to, { to, grossMinor: 0, netMinor: 0, items: [] });
+    return payer.recipients.get(to);
+  };
+
+  for (const e of ledger || []) {
+    if (!e?.from || !e?.to || e.from === e.to || !(e.remainingMinor > 0)) continue;
+    const row = ensureRecipient(e.from, e.to);
+    row.grossMinor += e.remainingMinor;
+    row.items.push(e);
+  }
+  for (const [key, amount] of netOf) {
+    const [from, to] = key.split('|');
+    const net = amount - (netOf.get(`${to}|${from}`) || 0);
+    if (net > 0) ensureRecipient(from, to).netMinor = net;
+  }
+  // Every netted transaction must have a row, even when no open bill backs it (legacy records).
+  for (const [key] of netOf) {
+    const [from, to] = key.split('|');
+    ensureRecipient(from, to);
+  }
+
+  return [...payers.values()].map(payer => {
+    const recipients = [...payer.recipients.values()]
+      .map(r => ({ ...r, items: r.items.slice().sort((a, b) => b.remainingMinor - a.remainingMinor) }))
+      .sort((a, b) => b.netMinor - a.netMinor || b.grossMinor - a.grossMinor || String(a.to).localeCompare(String(b.to)));
+    return {
+      from: payer.from,
+      totalMinor: recipients.reduce((s, r) => s + r.netMinor, 0),
+      recipients
+    };
+  }).sort((a, b) => b.totalMinor - a.totalMinor || b.recipients.reduce((s, r) => s + r.grossMinor, 0) - a.recipients.reduce((s, r) => s + r.grossMinor, 0) || String(a.from).localeCompare(String(b.from)));
+}

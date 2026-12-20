@@ -58,3 +58,19 @@ export function testSettleEdgesKeepsUnmatchedRemainderAsAdjustment() {
   const out = settleEdges(edges, [{ id: 't9', fromId: 'B', toId: 'A', amountMinor: 200, expenseIds: ['x1'], expenseItems: [{ expenseId: 'x1', amountMinor: 150 }] }]);
   eq(out.adjustments, [{ from: 'B', to: 'A', amountMinor: 50 }], 'remainder netted');
 }
+
+import { groupOpenDebtsByPayer } from '../../src/js/utils/settlement.js';
+
+export function testZeroNetPairStillListsItsOpenBills() {
+  // A pays 300 for A,B,C (B owes A 100); B pays 300 for A,B,C (A owes B 100): B→A nets to zero.
+  const ex = [
+    { id: 'b1', netTotalMinor: 300, payments: [{ memberId: 'A', amountMinor: 300 }], allocations: [{ memberId: 'A', amountMinor: 100 }, { memberId: 'B', amountMinor: 100 }, { memberId: 'C', amountMinor: 100 }] },
+    { id: 'b2', netTotalMinor: 300, payments: [{ memberId: 'B', amountMinor: 300 }], allocations: [{ memberId: 'A', amountMinor: 100 }, { memberId: 'B', amountMinor: 100 }, { memberId: 'C', amountMinor: 100 }] }
+  ];
+  const res = calculateSettlement(ex, [{ id: 'A' }, { id: 'B' }, { id: 'C' }], []);
+  const groups = groupOpenDebtsByPayer(res.ledger, res.transactions);
+  const b = groups.find(g => g.from === 'B');
+  if (!b) throw new Error('B must be listed as a payer with open bills');
+  eq(b.recipients.map(r => [r.to, r.grossMinor, r.netMinor]), [['A', 100, 0]], 'B to A');
+  eq(b.totalMinor, 0, 'B net total');
+}

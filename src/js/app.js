@@ -47,7 +47,7 @@ import { fetchSettlementData, recordTransfer, deleteTransfer } from './settlemen
 import { listMembers, createMember, updateMember, deleteMember, countMemberReferences, mapFunctionError, MEMBER_ROLES, hydrateMemberPhotos, reactivateLegacyRevoked } from './members/index.js';
 import { dayjs, formatDate, formatTime, formatDuration, getTripDays, determineUpNextDay, parseDurationInput, thaiDate, thaiDateRange } from './utils/date.js';
 import { expensesInThb, convertCurrency, formatCurrency, formatCurrencyHtml, formatAmount, parseCurrencyInput, moneyHtml, thbPlusLabelHtml, origTextChipHtml, getCurrencyDecimals, toMinor, fromMinor, calculateNetTotal, toThbMinor, resolveTripThbRate, rememberThbRate, distributeBudgetEqually, tripCurrencyList } from './utils/currency.js';
-import { calculateSettlement, buildSettlementStatements, transactionSources, cardSummary, pendingPayerExpenses, groupTransfersByPayer, pairBillItems, selectableBillItems } from './utils/settlement.js';
+import { calculateSettlement, buildSettlementStatements, transactionSources, cardSummary, pendingPayerExpenses, groupTransfersByPayer, groupOpenDebtsByPayer, pairBillItems, selectableBillItems } from './utils/settlement.js';
 import { debtMapColor, debtMapCanvas, debtMapNodeAngles, debtMapOrderNodes, debtMapEdgeGeometry, layoutDebtMapAmounts, completeDebtMapAmounts, debtMapEdgeRuns } from './utils/debtMap.js';
 import { splitCustom, splitEqual, participantsOf, averagePerPerson, scaleToTotal } from './utils/split.js';
 import { escapeHtml, sanitizeUrl } from './utils/sanitize.js';
@@ -10520,7 +10520,8 @@ async function renderSettlement(params) {
     if (!state.transactions.length) {
       return `<div class="card p-4">${renderEmptyState({ icon: 'party-popper', title: t('noDebt'), desc: t('allCleared') })}</div>`;
     }
-    const payerGroups = groupTransfersByPayer(state.transactions);
+    // Built from open bills, so a debt that offsets to zero still lists its bills.
+    const payerGroups = groupOpenDebtsByPayer(state.ledger || [], state.transactions);
     return `<div class="card p-4" id="tx-card">
       <div class="flex items-center justify-between gap-2 mb-4 flex-wrap">
         <h4 class="font-semibold text-sm flex items-center gap-2 settlement-heading-band settlement-heading-band--blue">${t('transactions')}
@@ -10540,7 +10541,7 @@ async function renderSettlement(params) {
               <span class="avatar" style="${avatarStyle(from.color)};width:32px;height:32px;font-size:12px;">${from.photoURL ? `<img decoding="async" src="${escapeHtml(from.photoURL)}" class="w-full h-full rounded-full object-cover" alt="">` : escapeHtml(getInitials(from.displayName || ''))}</span>
               <span class="min-w-0">
                 <b class="block truncate">${escapeHtml(from.displayName || th('สมาชิก','Member'))}</b>
-                <small>${th('ต้องโอนให้','Owes')} ${group.recipients.map(r => `${escapeHtml(state.membersMap[r.to]?.displayName || r.to)} ${money(r.amountMinor)}`).join(' · ')}</small>
+                <small>${group.recipients.some(r => r.netMinor > 0) ? `${th('ต้องโอนให้','Owes')} ${group.recipients.filter(r => r.netMinor > 0).map(r => `${escapeHtml(state.membersMap[r.to]?.displayName || r.to)} ${money(r.netMinor)}`).join(' · ')}` : th('หักกลบเป็นศูนย์ — ยังมีบิลค้างให้เลือกจ่าย', 'Nets to zero — open bills can still be paid')}</small>
               </span>
             </button>
             <div class="tx-payer-total"><span>${th('รวมที่ต้องโอน','Total to send')}</span><b>${moneyPair(group.totalMinor)}</b></div>
@@ -10551,15 +10552,15 @@ async function renderSettlement(params) {
               const items = pairBillItems(state.ledger || [], group.from, recipient.to);
               const openCount = items.filter(e => e.remainingMinor > 0 && e.from === group.from && e.to === recipient.to).length;
               const pickable = canPay && openCount > 0;
-              return `<div class="tx-row tx-recipient-row" data-tx-recipient="${escapeHtml(recipient.to)}" data-tx-net="${recipient.amountMinor}">
+              return `<div class="tx-row tx-recipient-row" data-tx-recipient="${escapeHtml(recipient.to)}" data-tx-net="${recipient.netMinor}">
                 <div class="tx-recipient-head">
                   <button type="button" class="tx-person-link tx-recipient-person" data-settle-person="${escapeHtml(recipient.to)}" aria-label="${escapeHtml(th(`ดูรายการค่าใช้จ่ายของ ${to.displayName || 'สมาชิก'}`, `View expenses for ${to.displayName || 'member'}`))}">
                     <span class="avatar" style="${avatarStyle(to.color)};width:28px;height:28px;font-size:12px;">${to.photoURL ? `<img decoding="async" src="${escapeHtml(to.photoURL)}" class="w-full h-full rounded-full object-cover" alt="">` : escapeHtml(getInitials(to.displayName || ''))}</span>
                     <span class="min-w-0"><small>${th('โอนให้','Pay to')}</small><b class="block truncate">${escapeHtml(to.displayName || th('สมาชิก','Member'))}</b></span>
                   </button>
-                  <div class="tx-recipient-amount">${moneyPair(recipient.amountMinor)}</div>
+                  <div class="tx-recipient-amount">${recipient.netMinor > 0 ? moneyPair(recipient.netMinor) : `<span class="tx-zero-net">${th('สุทธิ 0', 'Net 0')}</span>`}${recipient.grossMinor > 0 ? `<small class="tx-gross-line">${th('ค้างรวมก่อนหักกลบ', 'Open before offset')} ${money(recipient.grossMinor)}</small>` : ''}</div>
                   <div class="tx-row-actions no-export">
-                  ${canPay ? `<button class="btn btn-secondary btn-sm no-export" type="button" data-settle-pay data-settle-from="${escapeHtml(group.from)}" data-settle-to="${escapeHtml(recipient.to)}" data-settle-amount="${recipient.amountMinor}">${th('จ่ายแล้ว', 'Mark paid')}</button>` : ''}
+                  ${canPay && recipient.netMinor > 0 ? `<button class="btn btn-secondary btn-sm no-export" type="button" data-settle-pay data-settle-from="${escapeHtml(group.from)}" data-settle-to="${escapeHtml(recipient.to)}" data-settle-amount="${recipient.netMinor}">${th('จ่ายแล้ว', 'Mark paid')}</button>` : ''}
                   </div>
                 </div>
                 <details class="tx-details">
