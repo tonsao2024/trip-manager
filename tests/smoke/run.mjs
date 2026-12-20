@@ -2908,8 +2908,10 @@ console.log('\n▶ v18.2 — สรุปการโอน / โหมดกร
   check(!!q('#tx-list [data-tx-payer="u1"] [data-tx-recipient="u2"] .tx-recipient-person[data-settle-person="u2"]'), 'settlement: the actionable transfer list directs the debtor to reimburse the non-admin payer');
   check(!!qa('#tx-list [data-settle-pay]').find(b => b.dataset.settleFrom === 'u1' && b.dataset.settleTo === 'u2'),
     'settlement: the transfer list offers an action for that remaining debt');
-  check(!!q('#tx-list [data-tx-payer="u1"] .tx-payer-person[data-settle-person="u1"]'),
-    'settlement: tapping the payer name opens that member’s expense list');
+  check(!!q('#tx-list [data-tx-payer="u1"] .tx-payer-person[data-tx-group-toggle="u1"]'),
+    'settlement: tapping the payer name folds or unfolds that payer’s bills');
+  check(!/ต้องโอนให้/.test(q('#tx-list [data-tx-payer="u1"] .tx-payer-head')?.textContent || ''),
+    'settlement: the payer head no longer duplicates the rows below with “ต้องโอนให้ …”');
   check(!!q('#tx-list [data-tx-payer="u1"] [data-tx-recipient="u2"] .tx-recipient-person[data-settle-person="u2"]'),
     'settlement: tapping the recipient name opens that member’s expense list');
   const payerGroupIds = qa('#tx-list .tx-payer-group').map(group => group.dataset.txPayer);
@@ -2929,12 +2931,56 @@ console.log('\n▶ v18.2 — สรุปการโอน / โหมดกร
   await click('#settle-overview [data-overview-details-toggle]');
   check(!q('#settle-overview-details')?.hidden, 'settlement: member details expand beneath the cards');
 
-  // Tapping a payer in the remaining-transfer list goes directly to their itemized receipt.
-  const payerReceiptLink = q('#tx-list [data-tx-payer="u1"] .tx-payer-person[data-settle-person="u1"]');
+  // v49: the payer's big name folds/unfolds every bill under that payer, and the
+  // two separate “ย่อทั้งหมด / ขยายทั้งหมด” buttons are now ONE flipping button.
+  const payerGroupToggle = q('#tx-list [data-tx-payer="u1"] .tx-payer-person[data-tx-group-toggle="u1"]');
+  check(!!payerGroupToggle, 'settlement: the payer name is the fold control for their whole block');
+  const payerDetails = () => qa('#tx-list [data-tx-payer="u1"] details.tx-details');
+  check(payerDetails().length > 0 && payerDetails().every(d => !d.open),
+    'settlement: every breakdown under a payer starts collapsed');
+  const masterToggle = q('#tx-card [data-tx-toggle]');
+  check(!!masterToggle && !q('#tx-card [data-tx-toggle="open"]') && !q('#tx-card [data-tx-toggle="close"]'),
+    'settlement: one master button replaces the old expand-all / collapse-all pair');
+  check(/ขยายทั้งหมด/.test(masterToggle?.textContent || ''), 'settlement: the master button offers “ขยายทั้งหมด” first');
+  if (payerGroupToggle) {
+    await click(payerGroupToggle);
+    check(payerDetails().length > 0 && payerDetails().every(d => d.open),
+      'settlement: one tap on the payer name opens every bill under it');
+    check(payerGroupToggle.getAttribute('aria-expanded') === 'true',
+      'settlement: the payer fold button reports its expanded state');
+    await click(payerGroupToggle);
+    check(payerDetails().every(d => !d.open), 'settlement: tapping the payer name again folds them back');
+  }
+  if (masterToggle) {
+    await click(masterToggle);
+    check(qa('#tx-list details.tx-details').length > 0 && qa('#tx-list details.tx-details').every(d => d.open),
+      'settlement: the single master button expands every breakdown');
+    check(/ย่อทั้งหมด/.test(q('#tx-card [data-tx-toggle]')?.textContent || ''),
+      'settlement: the master button flips its label to “ย่อทั้งหมด”');
+    await click('#tx-card [data-tx-toggle]');
+    check(qa('#tx-list details.tx-details').every(d => !d.open),
+      'settlement: the same button collapses everything again');
+  }
+  check(/รายการทุกบิล \(\d+\)/.test(q('#tx-list .tx-details summary')?.textContent || ''),
+    'settlement: the breakdown summary reads “รายการทุกบิล”, not “รายการทุกบิลระหว่างสองคนนี้”');
+  check(qa('#tx-list .tx-details summary').every(s => !/ระหว่างสองคนนี้/.test(s.textContent || '')),
+    'settlement: the old “between these two people” wording is gone from every summary');
+
+  // “ยังไม่ระบุเจ้าภาพ” keeps its header visible but starts folded.
+  const pendingCard = q('#settle-pending');
+  if (pendingCard) {
+    check(pendingCard.tagName === 'DETAILS' && !pendingCard.open,
+      'settlement: the “ยังไม่ระบุเจ้าภาพ” bar starts collapsed');
+    check(/ยังไม่ระบุเจ้าภาพ/.test(pendingCard.querySelector('summary')?.textContent || ''),
+      'settlement: the collapsed pending bar still shows its title and total');
+  }
+
+  // Tapping a member row in the overview goes directly to their itemized receipt.
+  const payerReceiptLink = q('#settle-overview [data-settle-person="u1"]');
   await click(payerReceiptLink);
-  await waitFor(() => q('.receipt-detail-body'), { label: 'itemized receipt from transfer list' });
+  await waitFor(() => q('.receipt-detail-body'), { label: 'itemized receipt from the overview' });
   check(!q('#settle-person') && !!q('.receipt-detail-body [data-receipt-section="deduct"]'),
-    'settlement: the remaining-transfer list opens the expense receipt directly');
+    'settlement: the overview row opens the expense receipt directly');
   check(!q('.receipt-detail-body')?.classList.contains('is-compact') && !qa('.receipt-detail-body .rcpt-extra[hidden]').length,
     'settlement: the payer receipt opens every expense row in detailed mode');
   check(!!q('#rd-close') && !!q('#rd-density [data-rd-density="compact"]'),
@@ -2947,7 +2993,7 @@ console.log('\n▶ v18.2 — สรุปการโอน / โหมดกร
     'settlement: compact mode is applied to the receipt');
   await click('#rd-close');
   await sleep(240);
-  // Even with compact mode persisted, a transfer-list tap must reopen all item rows.
+  // Even with compact mode persisted, a member-row tap must reopen all item rows.
   await click(payerReceiptLink);
   await waitFor(() => q('.receipt-detail-body'), { label: 'full itemized receipt despite compact preference' });
   check(!q('.receipt-detail-body')?.classList.contains('is-compact') && !qa('.receipt-detail-body .rcpt-extra[hidden]').length
