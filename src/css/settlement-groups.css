@@ -1,0 +1,61 @@
+/* Settlement list: each payer is a clearly separated block with its own accent colour
+   (--tx-accent, set per person in app.js). Loaded after the other theme sheets. */
+
+.tx-list { display: flex; flex-direction: column; gap: 14px; }
+
+.tx-payer-group,
+.tx-payer-group:first-child,
+.tx-payer-group:last-child {
+  margin: 0 !important;
+  padding: 0 0 6px !important;
+  border: 1px solid color-mix(in srgb, var(--tx-accent, #2563eb) 32%, transparent) !important;
+  border-left: 5px solid var(--tx-accent, #2563eb) !important;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--tx-accent, #2563eb) 4%, var(--surface, transparent));
+  overflow: hidden;
+}
+
+.tx-payer-head {
+  padding: 12px 16px !important;
+  background: color-mix(in srgb, var(--tx-accent, #2563eb) 13%, transparent);
+  border-bottom: 2px solid color-mix(in srgb, var(--tx-accent, #2563eb) 45%, transparent);
+}
+.tx-payer-head .avatar { box-shadow: 0 0 0 2px var(--surface, #fff), 0 0 0 4px var(--tx-accent, #2563eb); }
+.tx-payer-person b { color: var(--text-strong); font-weight: 600 !important; }
+.tx-payer-total > b { color: var(--tx-accent, var(--danger)) !important; font-weight: 600 !important; }
+
+.tx-payer-recipients { padding: 4px 16px 6px 22px !important; margin: 0 !important; }
+
+.tx-recipient-row,
+.tx-recipient-row + .tx-recipient-row {
+  position: relative;
+  padding: 12px 0 !important;
+  border-top: 1px dashed color-mix(in srgb, var(--tx-accent, #2563eb) 40%, transparent) !important;
+}
+.tx-recipient-row:first-child { border-top: 0 !important; }
+.tx-recipient-row::before {
+  content: "";
+  position: absolute;
+  left: -14px;
+  top: 14px;
+  bottom: 14px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--tx-accent, #2563eb);
+  opacity: .45;
+}
+
+.tx-recipient-amount { font-weight: 600 !important; color: var(--text-strong); }
+.tx-recipient-person .avatar { box-shadow: 0 0 0 2px var(--surface, #fff), 0 0 0 3px color-mix(in srgb, var(--tx-accent, #2563eb) 60%, transparent); }
+
+.tx-details > summary { color: var(--tx-accent, var(--text-secondary)) !important; font-weight: 600; }
+.tx-bill-row { border-top: 1px solid color-mix(in srgb, var(--tx-accent, #2563eb) 14%, transparent) !important; }
+.tx-pick-bar {
+  border: 1px solid color-mix(in srgb, var(--tx-accent, #2563eb) 35%, transparent);
+  background: color-mix(in srgb, var(--tx-accent, #2563eb) 8%, var(--surface, transparent));
+}
+
+@media (max-width: 640px) {
+  .tx-payer-recipients { padding-left: 14px !important; }
+  .tx-recipient-row::before { left: -10px; }
+}

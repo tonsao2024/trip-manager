@@ -10494,6 +10494,14 @@ async function renderSettlement(params) {
     return edge.to === payerId;
   }
 
+  /** Each payer gets one accent colour: their member colour, or a palette slot when none is set. */
+  const SETTLE_ACCENT_PALETTE = ['#2563eb', '#16a34a', '#d97706', '#9333ea', '#db2777', '#0891b2'];
+  function settleAccent(color, index = 0) {
+    const raw = String(color || '').trim();
+    if (/^#[0-9a-f]{3,8}$/i.test(raw) || /^rgb\(/i.test(raw)) return raw;
+    return SETTLE_ACCENT_PALETTE[index % SETTLE_ACCENT_PALETTE.length];
+  }
+
   function billItemHtml(edge, { payerId, recipientId }) {
     const incoming = signedEdge(edge, payerId);
     const pickable = canPay && edge.from === payerId && edge.to === recipientId && edge.remainingMinor > 0;
@@ -10533,9 +10541,9 @@ async function renderSettlement(params) {
         </div>
       </div>
       <p class="tx-legend text-xs text-[var(--text-secondary)] mb-3">${th('ยอดด้านบนคือยอดสุทธิหลังหักกลบ · กดรายละเอียดเพื่อดูทุกบิล (+ ได้รับ / − จ่าย)','Top amounts are netted. Open details to see every bill (+ received / − sent).')}</p>
-      <div class="tx-list" id="tx-list">${payerGroups.map(group => {
+      <div class="tx-list" id="tx-list">${payerGroups.map((group, index) => {
         const from = state.membersMap[group.from] || {};
-        return `<section class="tx-payer-group" data-tx-payer="${escapeHtml(group.from)}">
+        return `<section class="tx-payer-group" data-tx-payer="${escapeHtml(group.from)}" style="--tx-accent:${escapeHtml(settleAccent(from.color, index))}">
           <div class="tx-payer-head">
             <button type="button" class="tx-person-link tx-payer-person" data-settle-person="${escapeHtml(group.from)}" aria-label="${escapeHtml(th(`ดูรายการค่าใช้จ่ายของ ${from.displayName || 'สมาชิก'}`, `View expenses for ${from.displayName || 'member'}`))}">
               <span class="avatar" style="${avatarStyle(from.color)};width:32px;height:32px;font-size:12px;">${from.photoURL ? `<img decoding="async" src="${escapeHtml(from.photoURL)}" class="w-full h-full rounded-full object-cover" alt="">` : escapeHtml(getInitials(from.displayName || ''))}</span>
