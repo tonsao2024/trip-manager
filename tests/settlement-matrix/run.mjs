@@ -1,7 +1,7 @@
 /**
  * Settlement item-payment test matrix.
  *
- * 25 families (15 positive, 10 negative) × 20 variants = 500 cases.
+ * 26 families (16 positive, 10 negative) × 20 variants = 520 cases.
  * Every case runs 10 seeded rounds (5,000 rounds in total). A positive case must
  * be accepted and keep every invariant; a negative case must be rejected and leave
  * the ledger untouched. Writes docs/test-reports/settlement-item-matrix.md.
@@ -13,7 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   billEdges, settleEdges, settleByBill, calculateSettlement, planTransfer,
-  pairBillItems, selectableBillItems
+  pairBillItems, selectableBillItems, groupOpenDebtsByPayer
 } from '../../src/js/utils/settlement.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -366,6 +366,45 @@ const FAMILIES = [
     }
     const end = invariants(w, transfers, 'P15 end');
     check(end.transactions.length === 0, 'P15 nothing left');
+  } },
+
+  { id: 'P16', polarity: '+', title: 'Every open bill is listed under its payer, even when the pair nets to zero', run(rnd, v) {
+    let w;
+    if (v % 2 === 0) {
+      // Zero net: each person fronted a bill the other shares equally.
+      const a = 2 * (2 + rnd(5000)) + v;
+      w = twoWayWorld(rnd, a, a);
+    } else {
+      w = makeWorld(rnd, { people: 2 + (v % 4), bills: 3 + (v % 5) });
+    }
+    const transfers = [];
+    const start = invariants(w, transfers, 'P16 start');
+    if (rnd(2) && openPairs(start.ledger).length) {
+      const [x, y] = openPairs(start.ledger)[0];
+      const open = selectableBillItems(start.ledger, x, y);
+      const part = open.slice(0, 1);
+      applyPlan(transfers, planTransfer({ expenses: w.expenses, fromId: x, toId: y, amountMinor: part[0].remainingMinor, expenseIds: [part[0].expenseId] }), x, y);
+    }
+    const res = invariants(w, transfers, 'P16 after');
+    const groups = groupOpenDebtsByPayer(res.ledger, res.transactions);
+    for (const e of res.ledger.filter(e => e.remainingMinor > 0)) {
+      const row = groups.find(g => g.from === e.from)?.recipients.find(r => r.to === e.to);
+      check(row, 'P16 open bill ' + e.expenseId + ' has a listed row');
+    }
+    for (const g of groups) {
+      for (const r of g.recipients) {
+        const gross = res.ledger.filter(e => e.from === g.from && e.to === r.to && e.remainingMinor > 0).reduce((s, e) => s + e.remainingMinor, 0);
+        check(r.grossMinor === gross, 'P16 gross matches open bills');
+        check(r.netMinor === Math.max(0, pairValue(res.transactions, g.from, r.to)), 'P16 net matches transactions (0 when the pair flips)');
+        check(r.grossMinor > 0 || r.netMinor > 0, 'P16 no empty rows');
+      }
+      check(g.totalMinor === res.transactions.filter(t => t.from === g.from).reduce((s, t) => s + t.amountMinor, 0), 'P16 payer total');
+    }
+    check(groups.reduce((s, g) => s + g.totalMinor, 0) === res.transactions.reduce((s, t) => s + t.amountMinor, 0), 'P16 totals add up');
+    if (v % 2 === 0 && !transfers.length) {
+      const b = groups.find(g => g.from === w.B);
+      check(b && b.recipients.some(r => r.to === w.A && r.grossMinor > 0 && r.netMinor === 0), 'P16 zero-net pair still listed');
+    }
   } },
 
   // ---------- negative families ----------
