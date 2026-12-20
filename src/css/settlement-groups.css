@@ -117,3 +117,40 @@
     padding-left: 40px;
   }
 }
+
+/* v49 — clearer folding on the clear-bill list (a request):
+   1) a payer's big name IS the fold control for everything under it (the
+      caret shows which way it will go), and
+   2) “ยังไม่ระบุเจ้าภาพ” is a disclosure that starts collapsed — its header
+      row (title + count + total) is the toggle. */
+.tx-payer-person .tx-group-caret {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  transition: transform .18s ease, color .18s ease;
+}
+.tx-payer-person:hover .tx-group-caret { color: var(--text-strong); }
+.tx-payer-group.is-expanded .tx-payer-person .tx-group-caret { transform: rotate(180deg); }
+
+.settle-pending { display: block; }
+.settle-pending > summary {
+  list-style: none;
+  -webkit-list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.settle-pending > summary::-webkit-details-marker { display: none; }
+.settle-pending > summary::marker { content: ""; }
+.settle-pending[open] > summary { margin-bottom: 6px; }
+.settle-pending-title { min-width: 0; }
+.settle-pending-total { margin-left: auto; color: var(--text-strong); font-variant-numeric: tabular-nums; }
+.settle-pending-caret {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-tertiary);
+  transition: transform .18s ease, color .18s ease;
+}
+.settle-pending > summary:hover .settle-pending-caret { color: var(--text-strong); }
+.settle-pending[open] > summary .settle-pending-caret { transform: rotate(180deg); }

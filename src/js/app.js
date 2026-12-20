@@ -10541,21 +10541,26 @@ async function renderSettlement(params) {
           <span class="badge badge-planned text-xs">${state.transactions.length} ${th('รายการโอน','transfers')}</span></h4>
         <div class="btn-row no-export">
           <button class="btn btn-secondary btn-sm tx-tool-btn" data-export-transactions type="button">${icon('file-spreadsheet', 'w-3.5 h-3.5')} ${th('ส่งออก Excel','Export Excel')}</button>
-          <button class="btn btn-ghost btn-sm tx-tool-btn" data-tx-toggle="open" type="button">${icon('unfold-vertical', 'w-3.5 h-3.5')} ${th('ขยายทั้งหมด','Expand all')}</button>
-          <button class="btn btn-ghost btn-sm tx-tool-btn" data-tx-toggle="close" type="button">${icon('fold-vertical', 'w-3.5 h-3.5')} ${th('ย่อทั้งหมด','Collapse all')}</button>
+          <button class="btn btn-ghost btn-sm tx-tool-btn" data-tx-toggle data-tx-state="closed" type="button" aria-expanded="false">${icon('unfold-vertical', 'w-3.5 h-3.5')} ${th('ขยายทั้งหมด','Expand all')}</button>
         </div>
       </div>
       <p class="tx-legend text-xs text-[var(--text-secondary)] mb-3">${th('ยอดด้านบนคือยอดสุทธิหลังหักกลบ · ในแต่ละกลุ่ม − คือที่คนนั้นต้องจ่าย และ + คือที่คนนั้นได้รับ','Top amounts are netted. Open details to see every bill (+ received / − sent).')}</p>
       <div class="tx-list" id="tx-list">${payerGroups.map((group, index) => {
         const from = state.membersMap[group.from] || {};
+        // v49: the head no longer repeats “ต้องโอนให้ …” — the recipient rows below
+        // already carry every name and amount. Only the nets-to-zero note stays.
+        const headNote = group.recipients.some(r => r.netMinor > 0)
+          ? ''
+          : th('หักกลบเป็นศูนย์ — ยังมีบิลค้างให้เลือกจ่าย', 'Nets to zero — open bills can still be paid');
         return `<section class="tx-payer-group" data-tx-payer="${escapeHtml(group.from)}" style="--tx-accent:${escapeHtml(settleAccent(from.color, index))}">
           <div class="tx-payer-head">
-            <button type="button" class="tx-person-link tx-payer-person" data-settle-person="${escapeHtml(group.from)}" aria-label="${escapeHtml(th(`ดูรายการค่าใช้จ่ายของ ${from.displayName || 'สมาชิก'}`, `View expenses for ${from.displayName || 'member'}`))}">
+            <button type="button" class="tx-person-link tx-payer-person" data-tx-group-toggle="${escapeHtml(group.from)}" aria-expanded="false" aria-label="${escapeHtml(th(`ย่อหรือขยายรายการบิลทั้งหมดของ ${from.displayName || 'สมาชิก'}`, `Expand or collapse every bill of ${from.displayName || 'member'}`))}">
               <span class="avatar" style="${avatarStyle(from.color)};width:32px;height:32px;font-size:12px;">${from.photoURL ? `<img decoding="async" src="${escapeHtml(from.photoURL)}" class="w-full h-full rounded-full object-cover" alt="">` : escapeHtml(getInitials(from.displayName || ''))}</span>
               <span class="min-w-0">
                 <b class="block truncate">${escapeHtml(from.displayName || th('สมาชิก','Member'))}</b>
-                <small>${group.recipients.some(r => r.netMinor > 0) ? `${th('ต้องโอนให้','Owes')} ${group.recipients.filter(r => r.netMinor > 0).map(r => `${escapeHtml(state.membersMap[r.to]?.displayName || r.to)} ${money(r.netMinor)}`).join(' · ')}` : th('หักกลบเป็นศูนย์ — ยังมีบิลค้างให้เลือกจ่าย', 'Nets to zero — open bills can still be paid')}</small>
+                ${headNote ? `<small>${headNote}</small>` : ''}
               </span>
+              ${icon('chevron-down', 'w-4 h-4 tx-group-caret')}
             </button>
             <div class="tx-payer-total"><span>${th('รวมที่ต้องโอน','Total to send')}</span><b>${moneyPair(group.totalMinor)}</b></div>
           </div>
@@ -10577,7 +10582,7 @@ async function renderSettlement(params) {
                   </div>
                 </div>
                 <details class="tx-details">
-                  <summary>${th('รายการทุกบิลระหว่างสองคนนี้','Every bill between these two')} (${items.length})</summary>
+                  <summary>${th('รายการทุกบิล','All bills')} (${items.length})</summary>
                   ${items.length ? `<div class="tx-sources">${items.map(e => billItemHtml(e, { payerId: group.from, recipientId: recipient.to })).join('')}</div>` : `<p class="tx-details-note">${th('ไม่พบรายการค่าใช้จ่ายระหว่างสองคนนี้','No bills found between these two.')}</p>`}
                   ${pickable ? `<div class="tx-pick-bar no-export" data-pick-bar hidden>
                     <span class="tx-pick-summary" data-pick-summary></span>
@@ -10594,19 +10599,23 @@ async function renderSettlement(params) {
 
   /**
    * Items nobody hosts yet ("ยังไม่ระบุเจ้าภาพ") — kept OUT of every balance
-   * until a payer is assigned, but always visible here so the group decides.
+   * until a payer is assigned, but always listed here (collapsed by default)
+   * so the group can decide.
    */
   function pendingHtml() {
     const pending = pendingPayerExpenses(state.expenses);
     if (!pending.length) return '';
     const total = pending.reduce((s, e) => s + (Number(e.netTotalMinor) || 0), 0);
+    // v49: starts collapsed — the header (title + count + total) stays visible,
+    // the long list underneath only opens on tap.
     return `
-      <div class="card p-4" id="settle-pending">
-        <div class="flex items-center justify-between gap-2 mb-1 flex-wrap">
-          <h4 class="font-semibold text-sm flex items-center gap-2 settlement-heading-band settlement-heading-band--amber">${th('ยังไม่ระบุเจ้าภาพ','Payer not assigned')}
-            <span class="badge badge-pending text-xs">${pending.length}</span></h4>
-          <span class="font-semibold text-sm">${moneyPair(total)}</span>
-        </div>
+      <details class="card p-4 settle-pending" id="settle-pending">
+        <summary class="settle-pending-head">
+          <span class="settle-pending-title font-semibold text-sm flex items-center gap-2 settlement-heading-band settlement-heading-band--amber">${th('ยังไม่ระบุเจ้าภาพ','Payer not assigned')}
+            <span class="badge badge-pending text-xs">${pending.length}</span></span>
+          <span class="settle-pending-total font-semibold text-sm">${moneyPair(total)}</span>
+          <span class="settle-pending-caret">${icon('chevron-down', 'w-4 h-4')}</span>
+        </summary>
         <p class="text-xs text-[var(--text-secondary)] mb-3">${th('รายการประมาณการที่ยังไม่มีใครอาสาสำรองจ่าย — ยังไม่ถูกนับในยอดเคลียร์ของใคร จนกว่าจะระบุผู้จ่าย','Estimated items nobody has fronted yet — excluded from everyone’s balance until a payer is assigned')}</p>
         <div class="space-y-2">
           ${pending.map(e => `
@@ -10619,7 +10628,7 @@ async function renderSettlement(params) {
               <button class="btn btn-secondary btn-sm no-export flex-shrink-0" data-assign-payer="${escapeHtml(e.id)}" type="button">${icon('user-plus', 'w-3.5 h-3.5')} ${th('ระบุผู้จ่าย','Assign')}</button>
             </div>`).join('')}
         </div>
-      </div>`;
+      </details>`;
   }
 
   /** "ค่าใช้จ่ายเกิดขึ้นในบัตรไหนบ้าง" — totals per credit card. */
@@ -10880,10 +10889,44 @@ async function renderSettlement(params) {
       btn.querySelector('[data-less-label]')?.classList.toggle('hidden', !expand);
     }));
 
-    // ธุรกรรมที่ต้องทำ — expand / collapse EVERY breakdown at once (a request).
+    // ธุรกรรมที่ต้องทำ — ONE button flips every breakdown, and tapping a payer's
+    // big name flips just that payer's bills (a request: when you are reading the
+    // group at the bottom of the list, the button up top is too far away).
+    const txDetailsAll = () => [...queryAll('details.tx-details')];
+    function syncTxExpand() {
+      const list = txDetailsAll();
+      const allOpen = list.length > 0 && list.every(d => d.open);
+      const btn = root.querySelector('[data-tx-toggle]');
+      const wantState = allOpen ? 'open' : 'closed';
+      if (btn && btn.dataset.txState !== wantState) {
+        btn.dataset.txState = wantState;
+        btn.setAttribute('aria-expanded', String(allOpen));
+        btn.innerHTML = `${icon(allOpen ? 'fold-vertical' : 'unfold-vertical', 'w-3.5 h-3.5')} ${allOpen ? th('ย่อทั้งหมด', 'Collapse all') : th('ขยายทั้งหมด', 'Expand all')}`;
+        queueIcons();
+      }
+      queryAll('.tx-payer-group').forEach(section => {
+        const own = [...section.querySelectorAll('details.tx-details')];
+        const open = own.length > 0 && own.every(d => d.open);
+        section.classList.toggle('is-expanded', open);
+        section.querySelector('[data-tx-group-toggle]')?.setAttribute('aria-expanded', String(open));
+      });
+    }
+    txDetailsAll().forEach(d => d.addEventListener('toggle', syncTxExpand));
+    syncTxExpand();
     queryAll('[data-tx-toggle]').forEach(btn => btn.addEventListener('click', () => {
-      const open = btn.dataset.txToggle === 'open';
-      queryAll('details.tx-details').forEach(d => { d.open = open; });
+      const list = txDetailsAll();
+      const open = !(list.length > 0 && list.every(d => d.open));
+      list.forEach(d => { d.open = open; });
+      syncTxExpand();
+    }));
+    // Each payer's name is itself the fold/unfold control for everything under it.
+    queryAll('[data-tx-group-toggle]').forEach(btn => btn.addEventListener('click', () => {
+      const section = btn.closest('.tx-payer-group');
+      const own = section ? [...section.querySelectorAll('details.tx-details')] : [];
+      if (!own.length) return;
+      const open = !own.every(d => d.open);
+      own.forEach(d => { d.open = open; });
+      syncTxExpand();
     }));
 
     // "ระบุผู้จ่าย" for items nobody hosts yet → the expense editor.
@@ -11920,10 +11963,16 @@ async function renderSettlement(params) {
   }
   function expandOverviewForExport(target) {
     const details = target === 'settle-overview' ? document.getElementById('settle-overview-details') : null;
-    if (!details) return () => {};
-    const wasHidden = details.hidden;
-    details.hidden = false;
-    return () => { details.hidden = wasHidden; };
+    const pending = document.getElementById('settle-pending');
+    const wasHidden = details?.hidden ?? false;
+    const wasPendingOpen = pending?.open ?? false;
+    if (details) details.hidden = false;
+    // “ยังไม่ระบุเจ้าภาพ” starts folded now (a request) — an export still lists it.
+    if (pending) pending.open = true;
+    return () => {
+      if (details) details.hidden = wasHidden;
+      if (pending) pending.open = wasPendingOpen;
+    };
   }
 
   bind('export-overview-png', 'click', async () => {
