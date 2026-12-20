@@ -78,15 +78,99 @@ export function applyTransfers(balances, transfers = []) {
 }
 
 /**
+ * Bill-level debts: for every bill, the people who shared it pay back the people
+ * who fronted it. Returns one edge per (bill, debtor, creditor) — the atomic unit
+ * the settlement page can show, tick and mark paid. Nothing is netted across bills
+ * here; that happens in `settleByBill` after recorded payments are applied.
+ *
+ * @returns {Array<{expenseId:string,title:string,date:string,from:string,to:string,amountMinor:number,estimated:boolean,currency:string|null}>}
+ */
+export function billEdges(expenses, { includeEstimated = false, toleranceMinor = 0 } = {}) {
+  const edges = [];
+  const byAmount = (a, b) => b.n - a.n || String(a.id).localeCompare(String(b.id));
+  (expenses || []).forEach((exp, index) => {
+    if (!exp || exp.status === 'voided' || exp.payerPending) return;
+    if (!includeEstimated && exp.isEstimated) return;
+    const expenseId = String(exp.id ?? `#${index}`);
+    const net = new Map();
+    for (const p of expensePayments(exp)) net.set(p.memberId, (net.get(p.memberId) || 0) + (Number(p.amountMinor) || 0));
+    for (const a of exp.allocations || []) net.set(a.memberId, (net.get(a.memberId) || 0) - (Number(a.amountMinor) || 0));
+    const creditors = [...net].filter(([, n]) => n > 0).map(([id, n]) => ({ id, n })).sort(byAmount);
+    const debtors = [...net].filter(([, n]) => n < 0).map(([id, n]) => ({ id, n: -n })).sort(byAmount);
+    let i = 0, j = 0;
+    while (i < debtors.length && j < creditors.length) {
+      const amount = Math.min(debtors[i].n, creditors[j].n);
+      if (amount > 0) {
+        edges.push({
+          expenseId, title: exp.title || '', date: exp.date || '',
+          from: debtors[i].id, to: creditors[j].id, amountMinor: amount,
+          estimated: Boolean(exp.isEstimated), currency: exp.currency || null
+        });
+      }
+      debtors[i].n -= amount;
+      creditors[j].n -= amount;
+      if (debtors[i].n <= toleranceMinor) i++;
+      if (creditors[j].n <= toleranceMinor) j++;
+    }
+  });
+  return edges;
+}
+
+/**
+ * Applies recorded transfers to bill-level debts.
+ *
+ * - A transfer that names bills (`expenseIds` + `expenseItems`) settles exactly those
+ *   bill debts from debtor to creditor, without netting against anything else. Any
+ *   part of the transfer that does not match a bill (rounding, a bill that has since
+ *   been voided) is kept as a netted adjustment, so money is never lost.
+ * - A transfer with no bills is a plain netted payment (the older "จ่ายแล้ว" record).
+ *
+ * @returns {{edges: Array, adjustments: Array<{from:string,to:string,amountMinor:number}>}}
+ *   `edges` carries remainingMinor, settledMinor and transferIds for the UI.
+ */
+export function settleEdges(edges = [], transfers = []) {
+  const state = new Map();
+  for (const e of edges || []) {
+    const key = `${e.expenseId}\u0001${e.from}\u0001${e.to}`;
+    if (!state.has(key)) state.set(key, { ...e, amountMinor: 0, remainingMinor: 0, settledMinor: 0, transferIds: [] });
+    const row = state.get(key);
+    row.amountMinor += Number(e.amountMinor) || 0;
+    row.remainingMinor += Number(e.amountMinor) || 0;
+  }
+  const adjustments = [];
+  for (const t of transfers || []) {
+    const amount = Math.round(Number(t?.amountMinor) || 0);
+    if (!(amount > 0) || !t.fromId || !t.toId || t.fromId === t.toId) continue;
+    let budget = amount;
+    const ids = [...new Set((Array.isArray(t.expenseIds) ? t.expenseIds : []).filter(id => typeof id === 'string' && id))];
+    if (ids.length) {
+      const itemAmount = new Map((Array.isArray(t.expenseItems) ? t.expenseItems : [])
+        .map(item => [String(item?.expenseId || ''), Math.round(Number(item?.amountMinor) || 0)]));
+      for (const id of ids) {
+        const row = state.get(`${id}\u0001${t.fromId}\u0001${t.toId}`);
+        if (!row || row.remainingMinor <= 0 || budget <= 0) continue;
+        const wanted = itemAmount.has(id) ? itemAmount.get(id) : row.remainingMinor;
+        const take = Math.max(0, Math.min(row.remainingMinor, wanted, budget));
+        if (take <= 0) continue;
+        row.remainingMinor -= take;
+        row.settledMinor += take;
+        budget -= take;
+        if (!row.transferIds.includes(t.id)) row.transferIds.push(t.id);
+      }
+    }
+    if (budget > 0) adjustments.push({ from: t.fromId, to: t.toId, amountMinor: budget });
+  }
+  return { edges: [...state.values()], adjustments };
+}
+
+/**
  * Who pays whom, bill by bill ("คืนตามบิล").
  *
- * Each bill is settled inside itself first: the people who shared it pay back the
- * people who fronted it, so a non-admin payer is repaid by the members who owe for
- * that bill, not folded into one net figure owed to the admin. The resulting debts
- * are then netted pair by pair (A owes B and B owes A becomes one transfer), and
- * recorded transfers (จ่ายแล้ว) reduce the matching pair.
+ * Each bill is settled inside itself first (`billEdges`), recorded payments are then
+ * applied (`settleEdges`), and what remains is netted pair by pair (A owes B and B
+ * owes A becomes one transfer). Every member's net equals the sum of their pairs,
+ * so this agrees with `balances`.
  *
- * Every member's net equals the sum of their pairs, so this agrees with `balances`.
  * Actual money only by default — pass { includeEstimated: true } to also settle
  * the planned (estimated) bills.
  */
@@ -99,32 +183,10 @@ export function settleByBill(expenses, transfers = [], toleranceMinor = 0, { inc
     row.set(to, (row.get(to) || 0) + amount);
   };
   const owedOf = (from, to) => owed.get(from)?.get(to) || 0;
-  const byAmount = (a, b) => b.n - a.n || String(a.id).localeCompare(String(b.id));
 
-  for (const exp of expenses || []) {
-    if (!exp || exp.status === 'voided' || exp.payerPending) continue;
-    if (!includeEstimated && exp.isEstimated) continue;
-    const net = new Map();
-    for (const p of expensePayments(exp)) net.set(p.memberId, (net.get(p.memberId) || 0) + (Number(p.amountMinor) || 0));
-    for (const a of exp.allocations || []) net.set(a.memberId, (net.get(a.memberId) || 0) - (Number(a.amountMinor) || 0));
-    const creditors = [...net].filter(([, n]) => n > 0).map(([id, n]) => ({ id, n })).sort(byAmount);
-    const debtors = [...net].filter(([, n]) => n < 0).map(([id, n]) => ({ id, n: -n })).sort(byAmount);
-    let i = 0, j = 0;
-    while (i < debtors.length && j < creditors.length) {
-      const amount = Math.min(debtors[i].n, creditors[j].n);
-      addOwed(debtors[i].id, creditors[j].id, amount);
-      debtors[i].n -= amount;
-      creditors[j].n -= amount;
-      if (debtors[i].n <= toleranceMinor) i++;
-      if (creditors[j].n <= toleranceMinor) j++;
-    }
-  }
-
-  for (const t of transfers || []) {
-    const amount = Math.round(Number(t?.amountMinor) || 0);
-    if (!(amount > 0) || !t.fromId || !t.toId || t.fromId === t.toId) continue;
-    addOwed(t.fromId, t.toId, -amount);
-  }
+  const { edges, adjustments } = settleEdges(billEdges(expenses, { includeEstimated, toleranceMinor }), transfers);
+  for (const e of edges) if (e.remainingMinor > 0) addOwed(e.from, e.to, e.remainingMinor);
+  for (const a of adjustments) addOwed(a.from, a.to, -a.amountMinor);
 
   // Net each unordered pair once, then emit a single transfer in the direction still owed.
   const pairs = new Set();
@@ -144,10 +206,28 @@ export function settleByBill(expenses, transfers = [], toleranceMinor = 0, { inc
     || String(x.from).localeCompare(String(y.from)) || String(x.to).localeCompare(String(y.to)));
 }
 
+/**
+ * Every bill debt between two members, in both directions, with its settlement
+ * state. `from` → `to` edges are what `from` owes `to`; the reverse edges are what
+ * `to` owes `from`. The UI uses this for the item list behind a netted transfer.
+ */
+export function pairBillItems(ledger = [], a, b) {
+  return ledger
+    .filter(e => (e.from === a && e.to === b) || (e.from === b && e.to === a))
+    .map(e => ({ ...e, outstanding: e.remainingMinor > 0 }))
+    .sort((x, y) => String(y.date).localeCompare(String(x.date)) || String(x.expenseId).localeCompare(String(y.expenseId)));
+}
+
+/** Bills `from` still owes `to` individually — the only rows that can be ticked and paid. */
+export function selectableBillItems(ledger = [], from, to) {
+  return ledger.filter(e => e.from === from && e.to === to && e.remainingMinor > 0);
+}
+
 export function calculateSettlement(expenses, members, transfers = [], { includeEstimated = false } = {}) {
   const balances = applyTransfers(calculateNetBalances(expenses, members, { includeEstimated }), transfers);
   const transactions = settleByBill(expenses, transfers, 0, { includeEstimated });
-  return { balances, transactions };
+  const ledger = settleEdges(billEdges(expenses, { includeEstimated }), transfers).edges;
+  return { balances, transactions, ledger };
 }
 
 /**
@@ -434,4 +514,43 @@ export function transactionSources(tx, expenses = [], { includeEstimated = false
     });
   }
   return rows.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+}
+
+/**
+ * Validates a payment before it is recorded and works out exactly what it settles.
+ *
+ * - No `expenseIds`: a plain payment of the netted amount. It may not exceed what the
+ *   pair still owes after offsetting.
+ * - With `expenseIds`: pays the chosen bill debts from `fromId` to `toId` at their
+ *   gross amounts. The amount must equal their sum; no offsetting is applied.
+ *
+ * Throws an Error (with a bilingual message) when the payment is not allowed.
+ * Pure: it never writes anything, so the UI and the tests share the same rules.
+ */
+export function planTransfer({ expenses = [], transfers = [], fromId, toId, amountMinor, expenseIds = [] } = {}) {
+  if (!fromId || !toId || fromId === toId) throw new Error('Choose two different people');
+  const amount = Math.round(Number(amountMinor));
+  if (!Number.isSafeInteger(amount) || !(amount > 0)) throw new Error('Amount must be more than zero');
+  const selectedIds = [...new Set((Array.isArray(expenseIds) ? expenseIds : []).filter(id => typeof id === 'string' && id))];
+
+  if (!selectedIds.length) {
+    const remaining = settleByBill(expenses, transfers).find(t => t.from === fromId && t.to === toId)?.amountMinor || 0;
+    if (amount > remaining) throw new Error('ยอดค้างเปลี่ยนแล้ว กรุณาคำนวณใหม่ / Balance changed; please recalculate');
+    return { amountMinor: amount, expenseIds: [], expenseItems: [], remainingMinor: remaining };
+  }
+
+  const open = new Map(settleEdges(billEdges(expenses), transfers).edges
+    .filter(e => e.from === fromId && e.to === toId && e.remainingMinor > 0)
+    .map(e => [e.expenseId, e]));
+  if (selectedIds.some(id => !open.has(id))) {
+    throw new Error('รายการบิลที่เลือกไม่พร้อมใช้งานแล้ว กรุณาคำนวณใหม่ / A selected bill is no longer available; please recalculate');
+  }
+  const selectedTotal = selectedIds.reduce((sum, id) => sum + open.get(id).remainingMinor, 0);
+  if (selectedTotal !== amount) throw new Error('ยอดไม่ตรงกับบิลที่เลือก / Amount must match the selected bill shares');
+  const expenseItems = selectedIds.map(id => ({
+    expenseId: id,
+    title: String(open.get(id).title || '').slice(0, 180),
+    amountMinor: open.get(id).remainingMinor
+  }));
+  return { amountMinor: amount, expenseIds: selectedIds, expenseItems, remainingMinor: selectedTotal };
 }
