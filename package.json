@@ -22,7 +22,8 @@
     "test:browser:tile-selection": "node tests/browser/tile-selection-check.mjs",
     "test:browser:floating-actions": "node tests/browser/floating-actions-check.mjs",
     "test:browser:mobile-expenses-navigation": "node tests/browser/mobile-expenses-navigation-check.mjs",
-    "test:browser:export": "node tests/browser/export-check.mjs"
+    "test:browser:export": "node tests/browser/export-check.mjs",
+    "test:settlement-matrix": "node tests/settlement-matrix/run.mjs"
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "3.0.4",

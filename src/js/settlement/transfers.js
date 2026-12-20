@@ -4,7 +4,7 @@
 import { db, serverTimestamp } from '../firebase.js';
 import { collection, doc, getDocFromServer, getDocsFromServer, runTransaction } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { expensesInThb } from '../utils/currency.js';
-import { settleByBill, transactionSources } from '../utils/settlement.js';
+import { planTransfer, transactionSources } from '../utils/settlement.js';
 
 // A versioned guard serializes payment and undo operations. The balance is read
 // from the server after the guard; a changed guard aborts instead of retrying a
@@ -40,26 +40,11 @@ export async function recordTransfer(tripId, { fromId, toId, amountMinor, expens
   const expenses = expenseSnap.docs.map(d => ({ id: d.id, ...d.data() })).filter(e => e.status !== 'voided');
   const transfers = transferSnap.docs.map(d => ({ id: d.id, ...d.data() }));
   const normalizedExpenses = expensesInThb(expenses, tripSnap.data());
-  const remaining = settleByBill(normalizedExpenses, transfers)
-    .find(t => t.from === fromId && t.to === toId)?.amountMinor || 0;
-  if (amount > remaining) throw new Error('ยอดค้างเปลี่ยนแล้ว กรุณาคำนวณใหม่ / Balance changed; please recalculate');
-  const selectedIds = [...new Set((Array.isArray(expenseIds) ? expenseIds : []).filter(id => typeof id === 'string' && id))];
-  let expenseItems = [];
-  if (selectedIds.length) {
-    const alreadyAttributed = new Set(transfers.filter(t => t.fromId === fromId && t.toId === toId).flatMap(t => t.expenseIds || []));
-    const sourceRows = transactionSources({ from: fromId, to: toId, amountMinor: remaining }, normalizedExpenses);
-    const sourceById = new Map(sourceRows.map(row => [row.expenseId, row]));
-    if (selectedIds.some(id => alreadyAttributed.has(id) || !sourceById.has(id))) {
-      throw new Error('รายการบิลที่เลือกไม่พร้อมใช้งานแล้ว กรุณาคำนวณใหม่ / A selected bill is no longer available; please recalculate');
-    }
-    const selectedTotal = selectedIds.reduce((sum, id) => sum + (Number(sourceById.get(id)?.amountMinor) || 0), 0);
-    if (selectedTotal !== amount) throw new Error('ยอดไม่ตรงกับบิลที่เลือก / Amount must match the selected bill shares');
-    expenseItems = selectedIds.map(id => ({
-      expenseId: id,
-      title: String(sourceById.get(id)?.title || '').slice(0, 180),
-      amountMinor: Math.round(Number(sourceById.get(id)?.amountMinor) || 0)
-    }));
-  }
+  // Same rules as the pure planner (utils/settlement.js): attributed bills settle gross;
+  // a plain payment cannot exceed the netted balance.
+  const plan = planTransfer({ expenses: normalizedExpenses, transfers, fromId, toId, amountMinor: amount, expenseIds });
+  const selectedIds = plan.expenseIds;
+  const expenseItems = plan.expenseItems;
   await runTransaction(db, async tx => {
     const current = await tx.get(guard);
     if ((current.exists() ? current.data().version : 0) !== version)

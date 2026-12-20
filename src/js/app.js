@@ -47,7 +47,7 @@ import { fetchSettlementData, recordTransfer, deleteTransfer } from './settlemen
 import { listMembers, createMember, updateMember, deleteMember, countMemberReferences, mapFunctionError, MEMBER_ROLES, hydrateMemberPhotos, reactivateLegacyRevoked } from './members/index.js';
 import { dayjs, formatDate, formatTime, formatDuration, getTripDays, determineUpNextDay, parseDurationInput, thaiDate, thaiDateRange } from './utils/date.js';
 import { expensesInThb, convertCurrency, formatCurrency, formatCurrencyHtml, formatAmount, parseCurrencyInput, moneyHtml, thbPlusLabelHtml, origTextChipHtml, getCurrencyDecimals, toMinor, fromMinor, calculateNetTotal, toThbMinor, resolveTripThbRate, rememberThbRate, distributeBudgetEqually, tripCurrencyList } from './utils/currency.js';
-import { calculateSettlement, buildSettlementStatements, transactionSources, cardSummary, pendingPayerExpenses, groupTransfersByPayer } from './utils/settlement.js';
+import { calculateSettlement, buildSettlementStatements, transactionSources, cardSummary, pendingPayerExpenses, groupTransfersByPayer, pairBillItems, selectableBillItems } from './utils/settlement.js';
 import { debtMapColor, debtMapCanvas, debtMapNodeAngles, debtMapOrderNodes, debtMapEdgeGeometry, layoutDebtMapAmounts, completeDebtMapAmounts, debtMapEdgeRuns } from './utils/debtMap.js';
 import { splitCustom, splitEqual, participantsOf, averagePerPerson, scaleToTotal } from './utils/split.js';
 import { escapeHtml, sanitizeUrl } from './utils/sanitize.js';
@@ -9979,7 +9979,7 @@ async function renderSettlement(params) {
   `;
   queueIcons();
 
-  let state = { expenses: [], members: [], membersMap: {}, statements: [], balances: [], transactions: [], transfers: [] };
+  let state = { expenses: [], members: [], membersMap: {}, statements: [], balances: [], transactions: [], ledger: [], transfers: [] };
   let view = 'overview';   // ภาพรวมเป็นค่าเริ่มต้น
   let overviewDetailsExpanded = true;
   let receiptFilter = 'all';  // 'all' = ใบเสร็จทุกคน, หรือ memberId ของคนที่เลือกดู
@@ -10404,27 +10404,32 @@ async function renderSettlement(params) {
     return remainingTransactionsHtml() + paidTransfersHtml();
   }
 
-  /** Records a transfer as paid; optionally attribute it to selected expense shares. */
-  function openPayTransferSheet({ fromId, toId, amountMinor }) {
+  /**
+   * Records a payment as paid.
+   * - Without `expenseIds`: a plain payment of the netted amount (the offset total).
+   * - With `expenseIds`: pays exactly the ticked bill debts, gross, without netting.
+   */
+  function openPayTransferSheet({ fromId, toId, amountMinor, expenseIds = null }) {
     const dec = getCurrencyDecimals('THB');
     const from = state.membersMap[fromId];
     const to = state.membersMap[toId];
     const today = dayjs().format('YYYY-MM-DD');
-    const sourceRows = transactionSources({ from: fromId, to: toId, amountMinor }, state.expenses);
-    const alreadyAttributed = new Set((state.transfers || []).filter(t => t.fromId === fromId && t.toId === toId).flatMap(t => t.expenseIds || []));
-    const selectable = sourceRows.filter(row => row.amountMinor > 0 && row.amountMinor <= amountMinor && !alreadyAttributed.has(row.expenseId));
+    const picked = Array.isArray(expenseIds)
+      ? selectableBillItems(state.ledger || [], fromId, toId).filter(e => expenseIds.includes(e.expenseId))
+      : null;
+    const pickedTotal = picked ? picked.reduce((sum, e) => sum + e.remainingMinor, 0) : 0;
+    const initialAmount = picked ? pickedTotal : amountMinor;
+    const exceedsNet = Boolean(picked) && pickedTotal > amountMinor;
     const sheet = showBottomSheet(`
       <div class="space-y-3">
-        <h3 class="font-semibold text-base">${th('บันทึกว่าจ่ายแล้ว', 'Record as paid')}</h3>
-        <p class="text-xs text-[var(--text-secondary)]">${escapeHtml(from?.displayName || '')} → ${escapeHtml(to?.displayName || '')} • ${th('ยังค้างอยู่', 'Still owed')} ${moneyPair(amountMinor)}</p>
-        <label class="flex items-center gap-2 text-sm"><input id="tr-select-bills" type="checkbox"> ${th('เลือกบิลที่จ่ายแล้ว', 'Choose bills that were paid')}</label>
-        ${selectable.length ? `<div id="tr-bill-list" class="space-y-2" hidden>${selectable.map(row => `<label class="flex items-start gap-2 rounded-lg border p-2 text-sm">
-          <input type="checkbox" class="tr-bill-choice mt-1" value="${escapeHtml(row.expenseId)}" data-amount="${row.amountMinor}">
-          <span class="min-w-0 flex-1"><b>${escapeHtml(row.title || th('ไม่มีชื่อรายการ','Untitled expense'))}</b><small class="block text-[var(--text-secondary)]">${escapeHtml(shortDay(row.date))} · ${moneyPair(row.amountMinor)}</small></span>
-        </label>`).join('')}</div>` : `<p id="tr-bill-list" class="text-xs text-[var(--text-secondary)]" hidden>${th('ไม่มีบิลที่เลือกได้ หรือบิลเหล่านี้ถูกระบุว่าจ่ายแล้ว', 'No selectable bills, or these bills are already marked paid.')}</p>`}
-        <p id="tr-bill-hint" class="text-xs text-[var(--text-secondary)]" hidden>${th('ยอดจะรวมตามส่วนแบ่งของบิลที่เลือก ต้องไม่เกินยอดค้าง และระบบจะหักกลบรายการโอนเดิมให้อัตโนมัติ', 'Selected bill shares add up and cannot exceed the balance still owed; prior transfers are automatically netted out.')}</p>
+        <h3 class="font-semibold text-base">${picked ? th('บันทึกรายการที่เลือกว่าจ่ายแล้ว', 'Record selected bills as paid') : th('บันทึกว่าจ่ายแล้ว', 'Record as paid')}</h3>
+        <p class="text-xs text-[var(--text-secondary)]">${escapeHtml(from?.displayName || '')} → ${escapeHtml(to?.displayName || '')} • ${th('ยอดสุทธิที่ค้าง', 'Net still owed')} ${moneyPair(amountMinor)}</p>
+        ${picked ? `<ul class="tx-pick-list">${picked.map(e => `<li>
+          <span class="min-w-0"><b class="block truncate">${escapeHtml(e.title || th('ไม่มีชื่อรายการ', 'Untitled expense'))}</b><small class="text-[var(--text-secondary)]">${escapeHtml(shortDay(e.date))}</small></span>
+          <b>${moneyPair(e.remainingMinor)}</b></li>`).join('')}</ul>
+          <p id="tr-exceed" class="text-xs text-[var(--text-secondary)]" ${exceedsNet ? '' : 'hidden'}>${th('ยอดที่เลือกมากกว่ายอดสุทธิ ส่วนต่างจะกลับเป็นยอดที่อีกฝ่ายต้องโอนคืน', 'The selection is more than the net balance; the difference becomes a transfer back the other way.')}</p>` : ''}
         <div class="input-group"><label class="input-label" for="tr-amount">${th('จำนวนที่โอน (฿)', 'Amount sent (฿)')}</label>
-          <input id="tr-amount" class="input" inputmode="decimal" value="${escapeHtml(Number(fromMinor(amountMinor, dec)).toFixed(dec))}"></div>
+          <input id="tr-amount" class="input" inputmode="decimal" ${picked ? 'readonly' : ''} value="${escapeHtml(Number(fromMinor(initialAmount, dec)).toFixed(dec))}"></div>
         <div class="input-group"><label class="input-label" for="tr-date">${th('วันที่โอน', 'Date sent')}</label>
           <input id="tr-date" type="date" class="input" value="${today}"></div>
         <div class="input-group"><label class="input-label" for="tr-note">${th('หมายเหตุ (ไม่บังคับ)', 'Note (optional)')}</label>
@@ -10432,43 +10437,20 @@ async function renderSettlement(params) {
         <button id="tr-save" class="btn btn-primary w-full" type="button">${icon('check', 'w-4 h-4')} ${th('บันทึกว่าจ่ายแล้ว', 'Save as paid')}</button>
       </div>`);
     const root = sheet.sheet;
-    const amountInput = root.querySelector('#tr-amount');
-    const billToggle = root.querySelector('#tr-select-bills');
-    const billList = root.querySelector('#tr-bill-list');
-    const updateBillMode = () => {
-      const enabled = billToggle.checked;
-      billList.hidden = !enabled;
-      root.querySelector('#tr-bill-hint').hidden = !enabled;
-      amountInput.readOnly = enabled;
-      if (enabled) {
-        const total = [...root.querySelectorAll('.tr-bill-choice:checked')].reduce((sum, box) => sum + Number(box.dataset.amount), 0);
-        amountInput.value = (fromMinor(total, dec)).toFixed(dec);
-      }
-    };
-    billToggle?.addEventListener('change', updateBillMode);
-    root.querySelectorAll('.tr-bill-choice').forEach(box => box.addEventListener('change', () => {
-      const checked = [...root.querySelectorAll('.tr-bill-choice:checked')];
-      const total = checked.reduce((sum, item) => sum + Number(item.dataset.amount), 0);
-      if (total > amountMinor) {
-        box.checked = false;
-        toast.error(th('ยอดบิลที่เลือกเกินยอดค้าง', 'Selected bills exceed the amount still owed'));
-      }
-      updateBillMode();
-    }));
     queueIcons();
     root.querySelector('#tr-save')?.addEventListener('click', async (event) => {
       const saveButton = event.currentTarget;
       if (saveButton.disabled) return;
-      const expenseIds = billToggle.checked ? [...root.querySelectorAll('.tr-bill-choice:checked')].map(box => box.value) : [];
-      const amount = toMinor(parseCurrencyInput(amountInput.value) || 0, dec);
-      if (!(amount > 0)) { toast.error(th('ใส่จำนวนเงินที่โอน หรือเลือกบิล', 'Enter the amount sent or choose bills')); return; }
-      if (amount > amountMinor) { toast.error(th('จำนวนมากกว่าที่ค้างอยู่', 'That is more than is still owed')); return; }
-      if (billToggle.checked && !expenseIds.length) { toast.error(th('เลือกบิลอย่างน้อยหนึ่งรายการ', 'Choose at least one bill')); return; }
+      const amount = toMinor(parseCurrencyInput(root.querySelector('#tr-amount').value) || 0, dec);
+      if (!(amount > 0)) { toast.error(th('ใส่จำนวนเงินที่โอน', 'Enter the amount sent')); return; }
+      if (!picked && amount > amountMinor) { toast.error(th('จำนวนมากกว่าที่ค้างอยู่', 'That is more than is still owed')); return; }
+      if (picked && amount !== pickedTotal) { toast.error(th('ยอดไม่ตรงกับรายการที่เลือก', 'Amount does not match the selected bills')); return; }
       saveButton.disabled = true;
       const tLoad = toast.loading(th('กำลังบันทึก...', 'Saving...'));
       try {
         await recordTransfer(tripId, {
-          fromId, toId, amountMinor: amount, expenseIds,
+          fromId, toId, amountMinor: amount,
+          expenseIds: picked ? picked.map(e => e.expenseId) : [],
           date: root.querySelector('#tr-date').value || today,
           note: root.querySelector('#tr-note').value
         }, currentUser?.uid);
@@ -10502,6 +10484,38 @@ async function renderSettlement(params) {
     } catch (e) { toast.error(e.message || String(e)); }
   }
 
+  /**
+   * Viewer-relative sign: “+” = money coming to you, “−” = money you send.
+   * When the viewer is not part of a pair, the signs follow the payer of that row.
+   */
+  function signedEdge(edge, payerId) {
+    const viewerIds = new Set(myMemberIds(state.members, currentUser?.uid));
+    if (viewerIds.has(edge.from) || viewerIds.has(edge.to)) return viewerIds.has(edge.to);
+    return edge.to === payerId;
+  }
+
+  function billItemHtml(edge, { payerId, recipientId }) {
+    const incoming = signedEdge(edge, payerId);
+    const pickable = canPay && edge.from === payerId && edge.to === recipientId && edge.remainingMinor > 0;
+    const settled = edge.remainingMinor <= 0;
+    const partly = !settled && edge.settledMinor > 0;
+    const stateClass = settled ? 'is-settled' : partly ? 'is-partly' : '';
+    const status = settled
+      ? `<span class="tx-bill-status tx-bill-status--paid">${th('จ่ายแล้ว', 'Paid')}</span>`
+      : partly
+        ? `<span class="tx-bill-status tx-bill-status--partly">${th('จ่ายแล้วบางส่วน', 'Partly paid')}</span>`
+        : `<span class="tx-bill-status">${th('ค้างจ่าย', 'Open')}</span>`;
+    const amount = settled ? edge.amountMinor : edge.remainingMinor;
+    return `<div class="tx-bill-row ${stateClass}">
+      ${pickable ? `<input type="checkbox" class="tx-pick-item" data-pick-item data-pick-from="${escapeHtml(edge.from)}" data-pick-to="${escapeHtml(edge.to)}" data-pick-id="${escapeHtml(edge.expenseId)}" data-pick-amount="${edge.remainingMinor}" aria-label="${escapeHtml(th(`เลือก ${edge.title || 'รายการ'}`, `Select ${edge.title || 'item'}`))}">` : '<span class="tx-pick-spacer" aria-hidden="true"></span>'}
+      <div class="min-w-0 flex-1">
+        <div class="tx-source-title">${expenseLink({ expenseId: edge.expenseId, title: edge.title })}${edge.estimated ? ` <span class="rcpt-mini-badge rcpt-mini-badge--est">${th('ประมาณการ','est.')}</span>` : ''}</div>
+        <div class="tx-source-meta">${escapeHtml(shortDay(edge.date))} · ${status}</div>
+      </div>
+      <span class="tx-signed ${incoming ? 'is-plus' : 'is-minus'}">${incoming ? '+' : '−'}${moneyPair(amount)}</span>
+    </div>`;
+  }
+
   function remainingTransactionsHtml() {
     if (!state.transactions.length) {
       return `<div class="card p-4">${renderEmptyState({ icon: 'party-popper', title: t('noDebt'), desc: t('allCleared') })}</div>`;
@@ -10517,10 +10531,9 @@ async function renderSettlement(params) {
           <button class="btn btn-ghost btn-sm tx-tool-btn" data-tx-toggle="close" type="button">${icon('fold-vertical', 'w-3.5 h-3.5')} ${th('ย่อทั้งหมด','Collapse all')}</button>
         </div>
       </div>
+      <p class="tx-legend text-xs text-[var(--text-secondary)] mb-3">${th('ยอดด้านบนคือยอดสุทธิหลังหักกลบ · กดรายละเอียดเพื่อดูทุกบิล (+ ได้รับ / − จ่าย)','Top amounts are netted. Open details to see every bill (+ received / − sent).')}</p>
       <div class="tx-list" id="tx-list">${payerGroups.map(group => {
         const from = state.membersMap[group.from] || {};
-        const fromStatement = state.statements.find(x => x.memberId === group.from);
-        const fallbackDetails = (fromStatement?.items || []).filter(i => i.role === 'share');
         return `<section class="tx-payer-group" data-tx-payer="${escapeHtml(group.from)}">
           <div class="tx-payer-head">
             <button type="button" class="tx-person-link tx-payer-person" data-settle-person="${escapeHtml(group.from)}" aria-label="${escapeHtml(th(`ดูรายการค่าใช้จ่ายของ ${from.displayName || 'สมาชิก'}`, `View expenses for ${from.displayName || 'member'}`))}">
@@ -10535,19 +10548,10 @@ async function renderSettlement(params) {
           <div class="tx-payer-recipients">
             ${group.recipients.map(recipient => {
               const to = state.membersMap[recipient.to] || {};
-              const sourceMap = new Map();
-              recipient.transactions.forEach(tx => transactionSources(tx, state.expenses).forEach(item => {
-                if (!sourceMap.has(item.expenseId)) sourceMap.set(item.expenseId, item);
-              }));
-              // Selected bill shares are shown in the paid history, not as still
-              // outstanding source rows for this same payer/recipient pair.
-              const attributedIds = new Set((state.transfers || [])
-                .filter(t => t.fromId === group.from && t.toId === recipient.to)
-                .flatMap(t => t.expenseIds || []));
-              const hasMatchedSources = sourceMap.size > 0;
-              const sourceRows = (hasMatchedSources ? [...sourceMap.values()] : fallbackDetails)
-                .filter(item => !item.expenseId || !attributedIds.has(item.expenseId));
-              return `<div class="tx-row tx-recipient-row" data-tx-recipient="${escapeHtml(recipient.to)}">
+              const items = pairBillItems(state.ledger || [], group.from, recipient.to);
+              const openCount = items.filter(e => e.remainingMinor > 0 && e.from === group.from && e.to === recipient.to).length;
+              const pickable = canPay && openCount > 0;
+              return `<div class="tx-row tx-recipient-row" data-tx-recipient="${escapeHtml(recipient.to)}" data-tx-net="${recipient.amountMinor}">
                 <div class="tx-recipient-head">
                   <button type="button" class="tx-person-link tx-recipient-person" data-settle-person="${escapeHtml(recipient.to)}" aria-label="${escapeHtml(th(`ดูรายการค่าใช้จ่ายของ ${to.displayName || 'สมาชิก'}`, `View expenses for ${to.displayName || 'member'}`))}">
                     <span class="avatar" style="${avatarStyle(to.color)};width:28px;height:28px;font-size:12px;">${to.photoURL ? `<img decoding="async" src="${escapeHtml(to.photoURL)}" class="w-full h-full rounded-full object-cover" alt="">` : escapeHtml(getInitials(to.displayName || ''))}</span>
@@ -10559,20 +10563,12 @@ async function renderSettlement(params) {
                   </div>
                 </div>
                 <details class="tx-details">
-                  <summary>${hasMatchedSources ? th('รายการที่ทำให้เกิดยอดโอน','Expenses behind this transfer') : th('รายการค่าใช้จ่ายของผู้จ่าย','Payer expense items')} (${sourceRows.length})</summary>
-                  ${sourceRows.length ? `<div class="tx-sources">
-                    ${sourceRows.map(i => {
-                      const payers = payersOf(i);
-                      return `<div class="tx-source-row">
-                        <div class="min-w-0">
-                          <div class="tx-source-title">${expenseLink(i)}${i.estimated ? ` <span class="rcpt-mini-badge rcpt-mini-badge--est">${th('ประมาณการ','est.')}</span>` : ''}</div>
-                          <div class="tx-source-meta">${escapeHtml(shortDay(i.date))} · ${th('จ่ายโดย','paid by')} ${payersLabel(payers) || escapeHtml(to.displayName || '')} (${methodLabel(i.method)})${payers.length > 1 && i.totalMinor ? ` · ${th('ยอดบิลรวม','bill total')} ${money(i.totalMinor)}` : ''}</div>
-                        </div>
-                        <span class="tx-source-amount">${moneyPair(i.amountMinor)}</span>
-                      </div>`;
-                    }).join('')}
-                  </div>` : `<p class="tx-details-note">${th('ไม่พบรายการต้นทางที่จับคู่ได้ — เปิดรายการค่าใช้จ่ายผู้จ่ายเพื่อดูรายละเอียดทั้งหมด','No matching source items were found — open the payer expense list for the full details.')}</p>`}
-                  ${hasMatchedSources ? `<p class="tx-details-note">${th('ยอดโอนจริงถูกหักกลบกับรายการที่อีกฝ่ายจ่ายให้แล้ว จึงอาจไม่เท่ากับผลรวมรายการ','Recorded transfers are netted against prior payments, so this explanation may not add up to the transfer total.')}</p>` : ''}
+                  <summary>${th('รายการทุกบิลระหว่างสองคนนี้','Every bill between these two')} (${items.length})</summary>
+                  ${items.length ? `<div class="tx-sources">${items.map(e => billItemHtml(e, { payerId: group.from, recipientId: recipient.to })).join('')}</div>` : `<p class="tx-details-note">${th('ไม่พบรายการค่าใช้จ่ายระหว่างสองคนนี้','No bills found between these two.')}</p>`}
+                  ${pickable ? `<div class="tx-pick-bar no-export" data-pick-bar hidden>
+                    <span class="tx-pick-summary" data-pick-summary></span>
+                    <button class="btn btn-primary btn-sm" type="button" data-settle-pay-selected data-settle-from="${escapeHtml(group.from)}" data-settle-to="${escapeHtml(recipient.to)}" disabled>${th('บันทึกจ่ายรายการที่เลือก','Mark selected as paid')}</button>
+                  </div>` : ''}
                 </details>
               </div>`;
             }).join('')}
@@ -11861,10 +11857,10 @@ async function renderSettlement(params) {
       ]);
       const membersMap = Object.fromEntries(members.map(m => [m.id, m]));
       const normalized = expensesInThb(expenses, trip);
-      const { balances, transactions } = calculateSettlement(normalized, members, transfers || []);
+      const { balances, transactions, ledger } = calculateSettlement(normalized, members, transfers || []);
       const statements = buildSettlementStatements(normalized, members, { transfers: transfers || [] });
       thbRate = resolveTripThbRate(trip, expenses, currency);
-      state = { expenses: normalized, members, membersMap, statements, balances, transactions, transfers: transfers || [] };
+      state = { expenses: normalized, members, membersMap, statements, balances, transactions, ledger, transfers: transfers || [] };
       renderView();
       // No rate anywhere → tell the user how to get the baht column.
       if (currency !== 'THB' && !(thbRate > 0)) {
@@ -11961,12 +11957,38 @@ async function renderSettlement(params) {
   });
 
   // Delegated: the transactions card is re-rendered by renderView, the container is not.
+  document.getElementById('settlement-content')?.addEventListener('change', (e) => {
+    const box = e.target.closest?.('[data-pick-item]');
+    if (!box) return;
+    const details = box.closest('details');
+    const bar = details?.querySelector('[data-pick-bar]');
+    if (!bar) return;
+    const row = box.closest('[data-tx-recipient]');
+    const net = Number(row?.dataset.txNet) || 0;
+    const checked = [...details.querySelectorAll('[data-pick-item]:checked')];
+    const total = checked.reduce((sum, item) => sum + (Number(item.dataset.pickAmount) || 0), 0);
+    bar.hidden = checked.length === 0;
+    bar.querySelector('[data-pick-summary]').innerHTML = checked.length
+      ? `${th(`เลือกแล้ว ${checked.length} รายการ`, `${checked.length} selected`)} · ${moneyPair(total)}${total > net ? ` <small class="tx-pick-warn">${th('มากกว่ายอดสุทธิ ส่วนต่างจะกลับเป็นยอดที่อีกฝ่ายต้องโอนคืน', 'More than the net; the difference goes back the other way')}</small>` : ''}`
+      : '';
+    bar.querySelector('[data-settle-pay-selected]').disabled = checked.length === 0;
+  });
+
   document.getElementById('settlement-content')?.addEventListener('click', (e) => {
     // A credit-card summary tile opens that card's item list (the overview is
     // re-rendered on every recalculate, so the handler lives on the container).
     const cardTile = e.target.closest?.('[data-card-summary]');
     if (cardTile) {
       openCardSummarySheet(cardTile.dataset.cardSummary);
+      return;
+    }
+    const paySelected = e.target.closest?.('[data-settle-pay-selected]');
+    if (paySelected && canPay) {
+      const row = paySelected.closest('[data-tx-recipient]');
+      const fromId = paySelected.dataset.settleFrom;
+      const toId = paySelected.dataset.settleTo;
+      const ids = [...(row?.querySelectorAll('[data-pick-item]:checked') || [])].map(box => box.dataset.pickId);
+      if (ids.length) openPayTransferSheet({ fromId, toId, amountMinor: Number(row?.dataset.txNet) || 0, expenseIds: ids });
       return;
     }
     const pay = e.target.closest?.('[data-settle-pay]');
