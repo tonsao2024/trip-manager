@@ -40,7 +40,7 @@ import {
 import { fetchItinerary, saveItineraryItem, deleteItineraryItem, reorderItinerary, getItineraryItem, updateItineraryItem, syncItineraryExpense, findLinkedExpense, rescheduleDay } from './itinerary/index.js';
 import {
   fetchExpenses, fetchAllExpenses, addExpense, updateExpense, deleteExpense,
-  voidExpense, getExpense, exportExpensesToJson, sumExpenses
+  voidExpense, getExpense, isExpenseMarkedPaid, exportExpensesToJson, sumExpenses
 } from './expenses/index.js';
 import { fetchSettlementData, recordTransfer, deleteTransfer } from './settlement/index.js';
 
@@ -51,6 +51,7 @@ import { calculateSettlement, buildSettlementStatements, transactionSources, car
 import { debtMapColor, debtMapCanvas, debtMapNodeAngles, debtMapOrderNodes, debtMapEdgeGeometry, layoutDebtMapAmounts, completeDebtMapAmounts, debtMapEdgeRuns } from './utils/debtMap.js';
 import { splitCustom, splitEqual, participantsOf, averagePerPerson, scaleToTotal } from './utils/split.js';
 import { escapeHtml, sanitizeUrl } from './utils/sanitize.js';
+import { paidMutationCopy } from './utils/paidExpenseGuard.js';
 import { APP_VERSION, APP_VERSION_LABEL, APP_UPDATED_ISO, APP_NAME, APP_AUTHOR, APP_NAME_BY, appUpdatedLabel, appUpdatedShort, copyrightNote } from './utils/buildInfo.js';
 import { BRAND, BRAND_PRIMARY, brandPalette, brandPrimary, memberColors as themeMemberColors, dayHues as themeDayHues, memberColorAt, categoryColorChoices } from './utils/brand.js';
 import {
@@ -7545,6 +7546,28 @@ function openExpenseReadOnlySheet({ expense, tripId, trip = null, members = [], 
   return sheet;
 }
 
+/** Paid expenses require two explicit confirmations; the second uses the danger-red treatment. */
+async function confirmPaidExpenseMutation(tripId, expense, action, lang = getLang()) {
+  let paid;
+  try { paid = await isExpenseMarkedPaid(tripId, expense?.id); }
+  catch (err) {
+    toast.error(err?.message || (lang === 'th' ? 'ตรวจสอบสถานะการชำระไม่ได้' : 'Could not verify payment status'));
+    return { confirmed: false, paid: false };
+  }
+  if (!paid) return { confirmed: true, paid: false };
+  const copy = paidMutationCopy(action, lang);
+  const first = await confirmAction({
+    title: copy.firstTitle, message: copy.firstMessage,
+    confirmText: copy.firstConfirm, danger: true, icon: 'badge-alert'
+  });
+  if (!first) return { confirmed: false, paid: true };
+  const final = await confirmAction({
+    title: copy.finalTitle, message: copy.finalMessage, detail: copy.finalDetail,
+    confirmText: copy.finalConfirm, danger: true, icon: 'triangle-alert'
+  });
+  return { confirmed: Boolean(final), paid: true };
+}
+
 /* ================================================================== *
  * Expenses — list (edit / delete / filter / Excel)
  * ================================================================== */
@@ -8285,7 +8308,9 @@ async function renderExpenses(params) {
 
   async function removeExpense(id) {
     const exp = allLoaded.find(e => e.id === id);
-    const ok = await confirmAction({
+    const gate = await confirmPaidExpenseMutation(tripId, exp, 'delete', lang);
+    if (!gate.confirmed) return;
+    const ok = gate.paid || await confirmAction({
       title: th(`ลบ "${exp?.title || ''}" ?`, `Delete "${exp?.title || ''}"?`),
       message: th('ลบรายการค่าใช้จ่ายนี้ออกจากทริป', 'Remove this expense from the trip'),
       detail: exp ? `${formatCurrency(exp.netTotalMinor || 0, exp.currency || currency)} • ${escapeHtml(shortDay(exp.date))}` : '',
@@ -8294,7 +8319,7 @@ async function renderExpenses(params) {
     if (!ok) return;
     const tLoad = toast.loading(th('กำลังลบ...', 'Deleting...'));
     try {
-      const result = await deleteExpense(tripId, id, currentUser.uid);
+      const result = await deleteExpense(tripId, id, currentUser.uid, { allowPaidOverride: gate.paid });
       await logActivity(tripId, {
         type: 'expense.delete', targetId: id, title: exp?.title || '',
         detail: exp ? `${formatCurrency(exp.netTotalMinor || 0, exp.currency || currency)} • ${result === 'voided' ? th('ซ่อนไว้ (ลบถาวรไม่ได้)','voided') : th('ลบแล้ว','deleted')}` : '',
@@ -9403,6 +9428,7 @@ async function renderExpenseAdd(params) {
     try { expense = await getExpense(tripId, editId); }
     catch (e) { toast.error(e.message); location.hash = `#/trip/${tripId}/expenses`; return; }
   }
+  let allowPaidOverride = false;
   if (isStale(token)) return;
 
   const e = expense || {};
@@ -9451,7 +9477,9 @@ async function renderExpenseAdd(params) {
   bind('cancel-expense', 'click', () => { location.hash = `#/trip/${tripId}/expenses`; });
 
   bind('ex-delete', 'click', async () => {
-    const ok = await confirmAction({
+    const gate = await confirmPaidExpenseMutation(tripId, expense, 'delete', lang);
+    if (!gate.confirmed) return;
+    const ok = gate.paid || await confirmAction({
       title: th(`ลบ "${e.title}" ?`, `Delete "${e.title}"?`),
       message: th('ลบรายการค่าใช้จ่ายนี้ออกจากทริป', 'Remove this expense from the trip'),
       confirmText: t('delete'), danger: true, icon: 'trash-2'
@@ -9459,7 +9487,7 @@ async function renderExpenseAdd(params) {
     if (!ok) return;
     const tLoad = toast.loading(th('กำลังลบ...', 'Deleting...'));
     try {
-      await deleteExpense(tripId, editId, currentUser.uid);
+      await deleteExpense(tripId, editId, currentUser.uid, { allowPaidOverride: gate.paid });
       tLoad.close();
       toast.success(th('ลบแล้ว', 'Deleted'));
       location.hash = `#/trip/${tripId}/expenses`;
@@ -9468,6 +9496,11 @@ async function renderExpenseAdd(params) {
 
   document.getElementById('expense-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
+    const paidGate = isEdit
+      ? await confirmPaidExpenseMutation(tripId, expense, 'edit', lang)
+      : { confirmed: true, paid: false };
+    if (!paidGate.confirmed) return;
+    allowPaidOverride = paidGate.paid;
     const submitBtn = document.getElementById('submit-expense');
     submitBtn.disabled = true;
     const tLoad = toast.loading(th('กำลังบันทึก...', 'Saving...'));
@@ -9478,7 +9511,7 @@ async function renderExpenseAdd(params) {
       payload.createdByName = me.displayName;
       payload.updatedByName = me.displayName;
       if (isEdit) {
-        await updateExpense(tripId, editId, payload, currentUser.uid, me);
+        await updateExpense(tripId, editId, payload, currentUser.uid, me, { allowPaidOverride });
       } else {
         savedId = await addExpense(tripId, payload, currentUser.uid, me);
       }
@@ -9512,7 +9545,7 @@ async function renderExpenseAdd(params) {
         try {
           const res = await uploadReceiptImage(tripId, savedId, pendingReceiptFile);
           if (res.url) {
-            await updateExpense(tripId, savedId, { receiptImage: res.url, receiptStorage: res.storage }, currentUser.uid, me);
+            await updateExpense(tripId, savedId, { receiptImage: res.url, receiptStorage: res.storage }, currentUser.uid, me, { allowPaidOverride });
             if (res.storage === 'inline') toast.info(th('เก็บรูปไว้ในเอกสารของทริปนี้', 'Photo stored inside the trip document'));
           } else {
             toast.warning(th('อัปโหลดรูปไม่สำเร็จ — บันทึกค่าใช้จ่ายไว้แล้ว', 'Photo upload failed — the expense was still saved'));
@@ -9526,7 +9559,7 @@ async function renderExpenseAdd(params) {
         }
       } else if (isEdit && receiptCleared) {
         try {
-          await updateExpense(tripId, savedId, { receiptImage: '', receiptStorage: 'none' }, currentUser.uid, me);
+          await updateExpense(tripId, savedId, { receiptImage: '', receiptStorage: 'none' }, currentUser.uid, me, { allowPaidOverride });
         } catch (e) { console.warn('clear receipt failed', e?.message); }
       }
       if (!planEstimateSynced) {
@@ -9575,7 +9608,7 @@ async function renderExpenseAdd(params) {
 async function openExpenseSheet({
   tripId, trip = null, members = [], items = [], lang = 'th',
   expense = null, defaults = null, item = null, expenseRates = null,
-  lockItinerary = false, allowDelete = false, copyMode = false, onSaved = null, onDeleted = null
+  lockItinerary = false, allowDelete = false, copyMode = false, paidOverrideConfirmed = false, onSaved = null, onDeleted = null
 } = {}) {
   const th = (a, b) => (lang === 'th' ? a : b);
   const baseCurrency = trip?.baseCurrency || 'THB';
@@ -9584,6 +9617,7 @@ async function openExpenseSheet({
   const rates = Array.isArray(expenseRates) ? expenseRates : await fetchAllExpenses(tripId).catch(() => []);
   const e = expense || defaults || {};
   const editing = Boolean(expense?.id);
+  let allowPaidOverride = Boolean(paidOverrideConfirmed && editing);
 
   const sheet = showBottomSheet(`
     <div class="space-y-4">
@@ -9629,7 +9663,9 @@ async function openExpenseSheet({
 
   if (editing && allowDelete) {
     bind('sh-delete', 'click', async () => {
-      const ok = await confirmAction({
+      const gate = await confirmPaidExpenseMutation(tripId, expense, 'delete', lang);
+      if (!gate.confirmed) return;
+      const ok = gate.paid || await confirmAction({
         title: th(`ลบ "${e.title || ''}" ?`, `Delete "${e.title || ''}"?`),
         message: th('ลบรายการค่าใช้จ่ายนี้ออกจากทริป', 'Remove this expense from the trip'),
         detail: `${formatCurrency(e.netTotalMinor || 0, e.currency || baseCurrency)} • ${escapeHtml(shortDay(e.date))}`,
@@ -9638,7 +9674,7 @@ async function openExpenseSheet({
       if (!ok) return;
       const tLoad = toast.loading(th('กำลังลบ...', 'Deleting...'));
       try {
-        const result = await deleteExpense(tripId, expense.id, currentUser.uid);
+        const result = await deleteExpense(tripId, expense.id, currentUser.uid, { allowPaidOverride: gate.paid });
         await logActivity(tripId, {
           type: 'expense.delete', targetId: expense.id, title: e.title || '',
           detail: `${formatCurrency(e.netTotalMinor || 0, e.currency || baseCurrency)} • ${result === 'voided' ? th('ซ่อนไว้ (ลบถาวรไม่ได้)','voided') : th('ลบแล้ว','deleted')}`,
@@ -9654,6 +9690,11 @@ async function openExpenseSheet({
 
   document.getElementById('sh-expense-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
+    const paidGate = editing && !allowPaidOverride
+      ? await confirmPaidExpenseMutation(tripId, expense, 'edit', lang)
+      : { confirmed: true, paid: allowPaidOverride };
+    if (!paidGate.confirmed) return;
+    allowPaidOverride = paidGate.paid;
     const btn = document.getElementById('sh-save');
     btn.disabled = true;
     const tLoad = toast.loading(th('กำลังบันทึก...', 'Saving...'));
@@ -9668,7 +9709,7 @@ async function openExpenseSheet({
       payload.createdByName = me.displayName;
       payload.updatedByName = me.displayName;
       let savedId = expense?.id;
-      if (savedId) await updateExpense(tripId, savedId, payload, currentUser.uid, me);
+      if (savedId) await updateExpense(tripId, savedId, payload, currentUser.uid, me, { allowPaidOverride });
       else savedId = await addExpense(tripId, payload, currentUser.uid, me);
       if (payload.cardName) rememberCard(tripId, payload.cardName);
       // The linked place keeps the same numbers as the money book.
@@ -9686,10 +9727,10 @@ async function openExpenseSheet({
       if (pendingReceiptFile && savedId) {
         try {
           const res = await uploadReceiptImage(tripId, savedId, pendingReceiptFile);
-          if (res.url) await updateExpense(tripId, savedId, { receiptImage: res.url, receiptStorage: res.storage }, currentUser.uid, me);
+          if (res.url) await updateExpense(tripId, savedId, { receiptImage: res.url, receiptStorage: res.storage }, currentUser.uid, me, { allowPaidOverride });
         } catch (photoErr) { console.warn('receipt save failed', photoErr); }
       } else if (editing && receiptCleared) {
-        try { await updateExpense(tripId, savedId, { receiptImage: '', receiptStorage: 'none' }, currentUser.uid, me); }
+        try { await updateExpense(tripId, savedId, { receiptImage: '', receiptStorage: 'none' }, currentUser.uid, me, { allowPaidOverride }); }
         catch (err) { console.warn('clear receipt failed', err?.message); }
       }
       form.clearPendingReceipt();
@@ -9773,7 +9814,7 @@ async function linkBookingToExpense(tripId, payload, expenseId) {
  * and the expense it is linked to follow. Returns { skippedCurrency } when the expense
  * is in another currency (its own rate is left alone) or { error } if a write failed.
  */
-async function syncBookingCost(tripId, booking, prev) {
+async function syncBookingCost(tripId, booking, prev, { allowPaidOverride = false } = {}) {
   const cur = booking.currency || 'THB';
   const costMinor = Math.max(0, Math.round(Number(booking.costMinor) || 0));
   if (Number(prev?.costMinor || 0) === costMinor && (prev?.currency || 'THB') === cur) return {};
@@ -9797,7 +9838,12 @@ async function syncBookingCost(tripId, booking, prev) {
       return {};
     }
     if ((expense.currency || 'THB') !== cur) return { skippedCurrency: true };
-    await updateExpense(tripId, expense.id, { reservationId: booking.id, ...expenseUpdateForCost(expense, costMinor) }, uid);
+    const gate = allowPaidOverride
+      ? { confirmed: true, paid: true }
+      : await confirmPaidExpenseMutation(tripId, expense, 'edit', getLang());
+    if (!gate.confirmed) return { error: 'paid expense update cancelled' };
+    await updateExpense(tripId, expense.id, { reservationId: booking.id, ...expenseUpdateForCost(expense, costMinor) }, uid, null,
+      { allowPaidOverride: gate.paid });
     if (booking.expenseId !== expense.id) {
       booking.expenseId = expense.id;
       await updateReservation(tripId, booking.id, { expenseId: expense.id }, uid);
@@ -9815,7 +9861,10 @@ async function adoptExpenseForBooking(tripId, booking, expense) {
   const cur = booking.currency || 'THB';
   const costMinor = Math.max(0, Math.round(Number(booking.costMinor) || 0));
   const sameCurrency = (expense.currency || 'THB') === cur;
-  await updateExpense(tripId, expense.id, { reservationId: booking.id, ...(sameCurrency ? expenseUpdateForCost(expense, costMinor) : {}) }, uid);
+  const gate = await confirmPaidExpenseMutation(tripId, expense, 'edit', getLang());
+  if (!gate.confirmed) return { cancelled: true };
+  await updateExpense(tripId, expense.id, { reservationId: booking.id, ...(sameCurrency ? expenseUpdateForCost(expense, costMinor) : {}) }, uid, null,
+    { allowPaidOverride: gate.paid });
   await updateReservation(tripId, booking.id, { expenseId: expense.id }, uid);
   booking.expenseId = expense.id;
   if (booking.linkedItemId) {
@@ -9848,7 +9897,9 @@ async function bookingToExpense({ tripId, trip, members = [], lang = 'th', booki
     const existing = (item?.expenseId ? await getExpense(tripId, item.expenseId).catch(() => null) : null)
       || await findLinkedExpense(tripId, booking.linkedItemId).catch(() => null);
     if (existing && existing.status !== 'voided') {
-      const { sameCurrency } = await adoptExpenseForBooking(tripId, booking, existing);
+      const adopted = await adoptExpenseForBooking(tripId, booking, existing);
+      if (adopted.cancelled) return null;
+      const { sameCurrency } = adopted;
       onLinked?.();
       toast.success(th('เชื่อมกับค่าใช้จ่ายของแผนแล้ว', "Linked to the plan's expense"));
       if (!sameCurrency) toast.warning(th('ค่าใช้จ่ายเดิมเป็นสกุลอื่น จึงไม่ได้ปรับยอด', 'That expense uses another currency, so its amount was not changed'));
@@ -10321,16 +10372,29 @@ async function renderSettlement(params) {
     const paid = state.transfers || [];
     if (!paid.length) return '';
     return `<div class="card p-5 mt-4" id="paid-card">
-      <h4 class="font-semibold text-sm flex items-center gap-2 mb-3">${th('จ่ายแล้ว', 'Paid')}
+      <h4 class="font-semibold text-sm flex items-center gap-2 mb-3 settlement-heading-band settlement-heading-band--green">${th('จ่ายแล้ว', 'Paid')}
         <span class="badge badge-completed text-xs">${paid.length}</span></h4>
       <div class="space-y-2">${paid.map(p => {
         const from = state.membersMap[p.fromId];
         const to = state.membersMap[p.toId];
-        return `<div class="tx-row flex items-center justify-between gap-2">
-          <span class="text-xs min-w-0 truncate">${escapeHtml(from?.displayName || '?')} → ${escapeHtml(to?.displayName || '?')}
-            <span class="text-[var(--text-tertiary)]">• ${escapeHtml(p.date || '')}${p.note ? ` • ${escapeHtml(p.note)}` : ''}</span></span>
-          <span class="flex items-center gap-2 flex-shrink-0">${moneyPair(p.amountMinor)}
-            ${canPay ? `<button class="icon-btn icon-btn-danger no-export" type="button" data-settle-unpay="${escapeHtml(p.id)}" title="${th('ยกเลิกการบันทึก', 'Undo')}" aria-label="${th('ยกเลิกการบันทึก', 'Undo')}">${icon('undo-2', 'w-3.5 h-3.5')}</button>` : ''}</span>
+        const paidItems = Array.isArray(p.expenseItems) && p.expenseItems.length
+          ? p.expenseItems
+          : (p.expenseIds || []).map(id => {
+            const exp = state.expenses.find(e => e.id === id);
+            const source = transactionSources({ from: p.fromId, to: p.toId }, exp ? [exp] : [])[0];
+            return { expenseId: id, title: exp?.title || id, amountMinor: source?.amountMinor || 0 };
+          });
+        return `<div class="tx-row flex flex-col gap-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs min-w-0 truncate">${escapeHtml(from?.displayName || '?')} → ${escapeHtml(to?.displayName || '?')}
+              <span class="text-[var(--text-tertiary)]">• ${escapeHtml(p.date || '')}${p.note ? ` • ${escapeHtml(p.note)}` : ''}</span></span>
+            <span class="flex items-center gap-2 flex-shrink-0">${moneyPair(p.amountMinor)}
+              ${canPay ? `<button class="icon-btn icon-btn-danger no-export" type="button" data-settle-unpay="${escapeHtml(p.id)}" title="${th('ยกเลิกการบันทึก', 'Undo')}" aria-label="${th('ยกเลิกการบันทึก', 'Undo')}">${icon('undo-2', 'w-3.5 h-3.5')}</button>` : ''}</span>
+          </div>
+          ${paidItems.length ? `<div class="tx-paid-items">${paidItems.map(item => `<div class="tx-paid-item">
+            <span class="min-w-0 truncate">${escapeHtml(item.title || item.expenseId || '')} <span class="badge badge-completed text-xs">${th('จ่ายแล้ว','Paid')}</span></span>
+            <b>${moneyPair(item.amountMinor || 0)}</b>
+          </div>`).join('')}</div>` : ''}
         </div>`;
       }).join('')}</div>
     </div>`;
@@ -10340,16 +10404,25 @@ async function renderSettlement(params) {
     return remainingTransactionsHtml() + paidTransfersHtml();
   }
 
-  /** Records a transfer as paid; pre-filled with what is still owed. */
+  /** Records a transfer as paid; optionally attribute it to selected expense shares. */
   function openPayTransferSheet({ fromId, toId, amountMinor }) {
     const dec = getCurrencyDecimals('THB');
     const from = state.membersMap[fromId];
     const to = state.membersMap[toId];
     const today = dayjs().format('YYYY-MM-DD');
+    const sourceRows = transactionSources({ from: fromId, to: toId, amountMinor }, state.expenses);
+    const alreadyAttributed = new Set((state.transfers || []).filter(t => t.fromId === fromId && t.toId === toId).flatMap(t => t.expenseIds || []));
+    const selectable = sourceRows.filter(row => row.amountMinor > 0 && row.amountMinor <= amountMinor && !alreadyAttributed.has(row.expenseId));
     const sheet = showBottomSheet(`
       <div class="space-y-3">
         <h3 class="font-semibold text-base">${th('บันทึกว่าจ่ายแล้ว', 'Record as paid')}</h3>
         <p class="text-xs text-[var(--text-secondary)]">${escapeHtml(from?.displayName || '')} → ${escapeHtml(to?.displayName || '')} • ${th('ยังค้างอยู่', 'Still owed')} ${moneyPair(amountMinor)}</p>
+        <label class="flex items-center gap-2 text-sm"><input id="tr-select-bills" type="checkbox"> ${th('เลือกบิลที่จ่ายแล้ว', 'Choose bills that were paid')}</label>
+        ${selectable.length ? `<div id="tr-bill-list" class="space-y-2" hidden>${selectable.map(row => `<label class="flex items-start gap-2 rounded-lg border p-2 text-sm">
+          <input type="checkbox" class="tr-bill-choice mt-1" value="${escapeHtml(row.expenseId)}" data-amount="${row.amountMinor}">
+          <span class="min-w-0 flex-1"><b>${escapeHtml(row.title || th('ไม่มีชื่อรายการ','Untitled expense'))}</b><small class="block text-[var(--text-secondary)]">${escapeHtml(shortDay(row.date))} · ${moneyPair(row.amountMinor)}</small></span>
+        </label>`).join('')}</div>` : `<p id="tr-bill-list" class="text-xs text-[var(--text-secondary)]" hidden>${th('ไม่มีบิลที่เลือกได้ หรือบิลเหล่านี้ถูกระบุว่าจ่ายแล้ว', 'No selectable bills, or these bills are already marked paid.')}</p>`}
+        <p id="tr-bill-hint" class="text-xs text-[var(--text-secondary)]" hidden>${th('ยอดจะรวมตามส่วนแบ่งของบิลที่เลือก ต้องไม่เกินยอดค้าง และระบบจะหักกลบรายการโอนเดิมให้อัตโนมัติ', 'Selected bill shares add up and cannot exceed the balance still owed; prior transfers are automatically netted out.')}</p>
         <div class="input-group"><label class="input-label" for="tr-amount">${th('จำนวนที่โอน (฿)', 'Amount sent (฿)')}</label>
           <input id="tr-amount" class="input" inputmode="decimal" value="${escapeHtml(Number(fromMinor(amountMinor, dec)).toFixed(dec))}"></div>
         <div class="input-group"><label class="input-label" for="tr-date">${th('วันที่โอน', 'Date sent')}</label>
@@ -10359,25 +10432,49 @@ async function renderSettlement(params) {
         <button id="tr-save" class="btn btn-primary w-full" type="button">${icon('check', 'w-4 h-4')} ${th('บันทึกว่าจ่ายแล้ว', 'Save as paid')}</button>
       </div>`);
     const root = sheet.sheet;
+    const amountInput = root.querySelector('#tr-amount');
+    const billToggle = root.querySelector('#tr-select-bills');
+    const billList = root.querySelector('#tr-bill-list');
+    const updateBillMode = () => {
+      const enabled = billToggle.checked;
+      billList.hidden = !enabled;
+      root.querySelector('#tr-bill-hint').hidden = !enabled;
+      amountInput.readOnly = enabled;
+      if (enabled) {
+        const total = [...root.querySelectorAll('.tr-bill-choice:checked')].reduce((sum, box) => sum + Number(box.dataset.amount), 0);
+        amountInput.value = (fromMinor(total, dec)).toFixed(dec);
+      }
+    };
+    billToggle?.addEventListener('change', updateBillMode);
+    root.querySelectorAll('.tr-bill-choice').forEach(box => box.addEventListener('change', () => {
+      const checked = [...root.querySelectorAll('.tr-bill-choice:checked')];
+      const total = checked.reduce((sum, item) => sum + Number(item.dataset.amount), 0);
+      if (total > amountMinor) {
+        box.checked = false;
+        toast.error(th('ยอดบิลที่เลือกเกินยอดค้าง', 'Selected bills exceed the amount still owed'));
+      }
+      updateBillMode();
+    }));
     queueIcons();
     root.querySelector('#tr-save')?.addEventListener('click', async (event) => {
       const saveButton = event.currentTarget;
       if (saveButton.disabled) return;
-      const amount = toMinor(parseCurrencyInput(root.querySelector('#tr-amount').value) || 0, dec);
-      if (!(amount > 0)) { toast.error(th('ใส่จำนวนเงินที่โอน', 'Enter the amount sent')); return; }
+      const expenseIds = billToggle.checked ? [...root.querySelectorAll('.tr-bill-choice:checked')].map(box => box.value) : [];
+      const amount = toMinor(parseCurrencyInput(amountInput.value) || 0, dec);
+      if (!(amount > 0)) { toast.error(th('ใส่จำนวนเงินที่โอน หรือเลือกบิล', 'Enter the amount sent or choose bills')); return; }
       if (amount > amountMinor) { toast.error(th('จำนวนมากกว่าที่ค้างอยู่', 'That is more than is still owed')); return; }
+      if (billToggle.checked && !expenseIds.length) { toast.error(th('เลือกบิลอย่างน้อยหนึ่งรายการ', 'Choose at least one bill')); return; }
       saveButton.disabled = true;
       const tLoad = toast.loading(th('กำลังบันทึก...', 'Saving...'));
       try {
         await recordTransfer(tripId, {
-          fromId, toId, amountMinor: amount,
+          fromId, toId, amountMinor: amount, expenseIds,
           date: root.querySelector('#tr-date').value || today,
           note: root.querySelector('#tr-note').value
         }, currentUser?.uid);
         tLoad.close();
         sheet.close();
         toast.success(th('บันทึกการโอนแล้ว', 'Transfer recorded'));
-        // 🔔 tell the two people involved (web push included when it is on)
         notifyTransferRecorded(tripId, {
           transfer: { fromId, toId, amountMinor: amount },
           memberNameOf: (id) => state.membersMap[id]?.displayName || id,
@@ -10390,7 +10487,14 @@ async function renderSettlement(params) {
   }
 
   async function undoTransfer(transferId) {
-    if (!window.confirm(th('ยกเลิกการบันทึกการโอนนี้?', 'Undo this recorded transfer?'))) return;
+    const transfer = (state.transfers || []).find(t => t.id === transferId);
+    if (transfer?.expenseIds?.length) {
+      const copy = paidMutationCopy('undo', lang);
+      const first = await confirmAction({ title: copy.firstTitle, message: copy.firstMessage, confirmText: copy.firstConfirm, danger: true, icon: 'badge-alert' });
+      if (!first) return;
+      const final = await confirmAction({ title: copy.finalTitle, message: copy.finalMessage, detail: copy.finalDetail, confirmText: copy.finalConfirm, danger: true, icon: 'triangle-alert' });
+      if (!final) return;
+    } else if (!window.confirm(th('ยกเลิกการบันทึกการโอนนี้?', 'Undo this recorded transfer?'))) return;
     try {
       await deleteTransfer(tripId, transferId);
       toast.success(th('ยกเลิกแล้ว', 'Undone'));
@@ -10405,7 +10509,7 @@ async function renderSettlement(params) {
     const payerGroups = groupTransfersByPayer(state.transactions);
     return `<div class="card p-4" id="tx-card">
       <div class="flex items-center justify-between gap-2 mb-4 flex-wrap">
-        <h4 class="font-semibold text-sm flex items-center gap-2">${t('transactions')}
+        <h4 class="font-semibold text-sm flex items-center gap-2 settlement-heading-band settlement-heading-band--blue">${t('transactions')}
           <span class="badge badge-planned text-xs">${state.transactions.length} ${th('รายการโอน','transfers')}</span></h4>
         <div class="btn-row no-export">
           <button class="btn btn-secondary btn-sm tx-tool-btn" data-export-transactions type="button">${icon('file-spreadsheet', 'w-3.5 h-3.5')} ${th('ส่งออก Excel','Export Excel')}</button>
@@ -10435,10 +10539,14 @@ async function renderSettlement(params) {
               recipient.transactions.forEach(tx => transactionSources(tx, state.expenses).forEach(item => {
                 if (!sourceMap.has(item.expenseId)) sourceMap.set(item.expenseId, item);
               }));
-              // Legacy expenses without explicit payment rows still get an itemized
-              // fallback from this payer’s statement rather than a blank breakdown.
+              // Selected bill shares are shown in the paid history, not as still
+              // outstanding source rows for this same payer/recipient pair.
+              const attributedIds = new Set((state.transfers || [])
+                .filter(t => t.fromId === group.from && t.toId === recipient.to)
+                .flatMap(t => t.expenseIds || []));
               const hasMatchedSources = sourceMap.size > 0;
-              const sourceRows = hasMatchedSources ? [...sourceMap.values()] : fallbackDetails;
+              const sourceRows = (hasMatchedSources ? [...sourceMap.values()] : fallbackDetails)
+                .filter(item => !item.expenseId || !attributedIds.has(item.expenseId));
               return `<div class="tx-row tx-recipient-row" data-tx-recipient="${escapeHtml(recipient.to)}">
                 <div class="tx-recipient-head">
                   <button type="button" class="tx-person-link tx-recipient-person" data-settle-person="${escapeHtml(recipient.to)}" aria-label="${escapeHtml(th(`ดูรายการค่าใช้จ่ายของ ${to.displayName || 'สมาชิก'}`, `View expenses for ${to.displayName || 'member'}`))}">
@@ -10485,7 +10593,7 @@ async function renderSettlement(params) {
     return `
       <div class="card p-4" id="settle-pending">
         <div class="flex items-center justify-between gap-2 mb-1 flex-wrap">
-          <h4 class="font-semibold text-sm flex items-center gap-2">${th('ยังไม่ระบุเจ้าภาพ','Payer not assigned')}
+          <h4 class="font-semibold text-sm flex items-center gap-2 settlement-heading-band settlement-heading-band--amber">${th('ยังไม่ระบุเจ้าภาพ','Payer not assigned')}
             <span class="badge badge-pending text-xs">${pending.length}</span></h4>
           <span class="font-semibold text-sm">${moneyPair(total)}</span>
         </div>
@@ -10516,7 +10624,7 @@ async function renderSettlement(params) {
     return `
       <div class="mt-4 card-summary-block">
         <div class="card-summary-head">
-          <h4 class="font-semibold text-sm flex items-center gap-2">${th('สรุปบัตรเครดิต','Credit card summary')}
+          <h4 class="font-semibold text-sm flex items-center gap-2 settlement-heading-band settlement-heading-band--teal">${th('สรุปบัตรเครดิต','Credit card summary')}
             <span class="badge badge-planned text-xs">${cards.length}</span>
           </h4>
           <span class="card-summary-hint">${icon('hand-pointer', 'w-3 h-3')} ${th('กดที่บัตรเพื่อดูรายการ','Tap a card for its items')}</span>
@@ -10595,55 +10703,6 @@ async function renderSettlement(params) {
     }));
   }
 
-  /**
-   * “ใครต้องจ่าย ใครได้คืน” — one tap opens the member's itemized expense receipt.
-   */
-  function netSummaryHtml() {
-    if (!state.statements.length) return '';
-    const people = [...state.statements].sort((a, b) => Math.abs(b.netMinor) - Math.abs(a.netMinor));
-    const owe = people.filter(m => m.netMinor < -1);
-    const get = people.filter(m => m.netMinor > 1);
-    const totalMove = state.transactions.reduce((n, t) => n + (t.amountMinor || 0), 0);
-    return `
-      <section class="card p-4" id="settle-net">
-        <div class="flex items-center justify-between gap-2 flex-wrap mb-3">
-          <h4 class="font-semibold text-sm flex items-center gap-2">${th('สรุปการโอน — ใครจ่ายใคร ได้คืนเท่าไร','Transfer summary — who pays whom')}</h4>
-          <span class="badge badge-planned text-xs">${state.transactions.length} ${th('รายการโอน','transfers')} • ${money(totalMove)}</span>
-        </div>
-        <div class="net-summary-grid">
-          ${people.map(m => `
-            <button type="button" class="net-chip ${m.netMinor >= 0 ? 'is-in' : 'is-out'} no-export" data-settle-person="${escapeHtml(m.memberId)}">
-              <span class="avatar" style="${avatarStyle(m.color)};">${m.photoURL ? `<img decoding="async" src="${escapeHtml(m.photoURL)}" class="w-full h-full rounded-full object-cover" alt="">` : escapeHtml(getInitials(m.displayName))}</span>
-              <span class="net-chip-body">
-                <span class="net-chip-name">${escapeHtml(m.displayName)}</span>
-                <span class="net-chip-state">${Math.abs(m.netMinor) <= 1 ? th('เคลียร์แล้ว','Settled') : m.netMinor > 0 ? th('รับสุทธิ','Gets back') : th('จ่ายสุทธิ','Pays')}</span>
-                ${netChipLinesHtml(m.memberId)}
-              </span>
-              <b class="net-chip-amount">${m.netMinor >= 0 ? '+' : '−'}${money(Math.abs(m.netMinor))}</b>
-              ${icon('chevron-right', 'w-3.5 h-3.5')}
-            </button>`).join('')}
-        </div>
-        <div class="net-summary-foot">
-          <span>${icon('arrow-down-left', 'w-3 h-3')} ${th('ได้คืนรวม','Total to receive')}: <b>${money(get.reduce((n, m) => n + m.netMinor, 0))}</b></span>
-          <span>${icon('arrow-up-right', 'w-3 h-3')} ${th('ต้องจ่ายรวม','Total to pay')}: <b>${money(Math.abs(owe.reduce((n, m) => n + m.netMinor, 0)))}</b></span>
-          <span class="net-summary-hint">${th('กดที่ชื่อเพื่อดูรายละเอียด','Tap a name for the details')}</span>
-        </div>
-        <p class="net-summary-note">${th('ผู้ที่จ่ายเงินล่วงหน้าจะได้คืนเมื่อคนที่ต้องจ่ายโอนให้แล้ว และกด “จ่ายแล้ว” ที่รายการนั้น ระบบจะบันทึกและปรับยอดคงเหลือให้เอง','Someone who fronted money is repaid when the person who owes it transfers and taps “Paid”. The balance updates automatically.')}</p>
-      </section>`;
-  }
-
-  /** The who-pays-whom answer inside each net chip (a payer's money comes back from these). */
-  function netChipLinesHtml(memberId) {
-    const { out, inc } = transfersFor(memberId);
-    if (!out.length && !inc.length) return '';
-    const nameOf = (id) => escapeHtml(state.membersMap[id]?.displayName || id);
-    const lines = [
-      ...out.map(t => `<span class="net-chip-line is-out">${th('จ่ายให้','Pay')} ${nameOf(t.to)} ${money(t.amountMinor)}</span>`),
-      ...inc.map(t => `<span class="net-chip-line is-in">${th('ได้คืนจาก','Repaid by')} ${nameOf(t.from)} ${money(t.amountMinor)}</span>`)
-    ];
-    return `<span class="net-chip-lines">${lines.join('')}</span>`;
-  }
-
   function overviewHtml() {
     const totalPaid = state.statements.reduce((s, m) => s + m.paidMinor, 0);
     // Estimated bills are excluded from the ledger; report them separately
@@ -10660,7 +10719,7 @@ async function renderSettlement(params) {
     return `
       <section class="card p-4" id="settle-overview">
         <div class="settle-overview-header mb-4">
-          <h4 class="font-semibold text-sm flex items-center gap-2">${th('ภาพรวมทั้งทริป','Trip overview')}</h4>
+          <h4 class="font-semibold text-sm flex items-center gap-2 settlement-heading-band settlement-heading-band--blue">${th('ภาพรวมทั้งทริป','Trip overview')}</h4>
           <button class="settle-overview-toggle no-export ${overviewDetailsExpanded ? 'is-expanded' : ''}" data-overview-details-toggle type="button" aria-expanded="${overviewDetailsExpanded}" aria-controls="settle-overview-details">
             <span data-overview-toggle-label>${overviewDetailsExpanded ? th('ซ่อนรายการใต้การ์ด','Hide details below cards') : th('แสดงรายการใต้การ์ด','Show details below cards')}</span>
             ${icon('chevron-down', 'w-3.5 h-3.5 settle-overview-chevron')}
@@ -10698,7 +10757,6 @@ async function renderSettlement(params) {
           <div class="receipt-line muted"><span>${th('ตรวจยอดสุทธิทุกคน (รวมเป็น ฿0)','Net check (sums to ฿0)')}</span><span>${money(state.statements.reduce((s, m) => s + m.netMinor, 0))}</span></div>
         </div>
       </section>
-      ${netSummaryHtml()}
       ${pendingHtml()}
       ${transactionsHtml()}`;
   }
@@ -11081,8 +11139,8 @@ async function renderSettlement(params) {
   function openReceiptDetail(memberId) {
     const m = state.statements.find(x => x.memberId === memberId) || state.statements[0];
     if (!m) return;
-    // A summary tap is specifically an inspection action: always open detailed
-    // rows even if the receipts page was previously left in compact mode.
+    // A member tap is an inspection action: always open detailed rows even if
+    // the receipts page was previously left in compact mode.
     const detailDensity = 'full';
     const detail = showBottomSheet(`
       <div class="receipt-detail-head">
@@ -11461,7 +11519,7 @@ async function renderSettlement(params) {
         <div class="debt-payer-list">${rowsHtml}</div>
         <p class="debt-map-action-hint">${th('หลังโอนเงินจริงแล้ว กด “จ่ายแล้ว” เพื่อบันทึกยอดเต็มหรือบางส่วน', 'After sending money, select “Mark paid” to record a full or partial payment.')}</p>
       </div>
-      ${netSummaryHtml()}`;
+      ${paidTransfersHtml()}`;
   }
 
   /**

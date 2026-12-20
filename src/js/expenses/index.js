@@ -1,6 +1,6 @@
 import { expensePayments, validateExpensePayerState } from '../utils/payments.js';
 import { db, serverTimestamp } from '../firebase.js';
-import { collection, doc, getDocs, getDoc, addDoc, updateDoc, deleteDoc, query, where } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { collection, doc, getDocs, getDocsFromServer, getDoc, addDoc, updateDoc, deleteDoc, query, where } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { toThbMinor, calculateNetTotal, getCurrencyDecimals, toMinor } from '../utils/currency.js';
 import { validateAllocations } from '../utils/split.js';
 import { normalizeCategory } from '../utils/categories.js';
@@ -61,6 +61,19 @@ export async function getExpense(tripId, expenseId) {
   const snap = await getDoc(doc(db, `trips/${tripId}/expenses`, expenseId));
   if (!snap.exists()) throw new Error('ไม่พบรายการค่าใช้จ่ายนี้');
   return { id: snap.id, ...snap.data() };
+}
+
+/** A bill share selected as paid is locked from silent edits/deletion. Always check the server. */
+export async function isExpenseMarkedPaid(tripId, expenseId) {
+  if (!db) throw new Error('DB not ready');
+  const snap = await getDocsFromServer(collection(db, `trips/${tripId}/transfers`));
+  return snap.docs.some(d => Array.isArray(d.data().expenseIds) && d.data().expenseIds.includes(expenseId));
+}
+
+async function assertExpenseMutationAllowed(tripId, expenseId, allowPaidOverride) {
+  if (!allowPaidOverride && await isExpenseMarkedPaid(tripId, expenseId)) {
+    throw new Error('รายการนี้บันทึกว่าจ่ายแล้ว ต้องยืนยันคำเตือนสองครั้งก่อนแก้ไขหรือลบ / This item is marked paid; confirm the two warnings before editing or deleting');
+  }
 }
 
 function buildPayload(data) {
@@ -168,7 +181,8 @@ export async function addExpense(tripId, data, userId, by = null) {
   return ref.id;
 }
 
-export async function updateExpense(tripId, expenseId, updates, userId, by = null) {
+export async function updateExpense(tripId, expenseId, updates, userId, by = null, { allowPaidOverride = false } = {}) {
+  await assertExpenseMutationAllowed(tripId, expenseId, allowPaidOverride);
   const ref = doc(db, `trips/${tripId}/expenses`, expenseId);
   const snap = await getDoc(ref);
   if (!snap.exists()) throw new Error('ไม่พบรายการนี้');
@@ -264,7 +278,8 @@ export async function voidExpense(tripId, expenseId, userId) {
  * forbid it, falls back to voiding so the UI always succeeds.
  * @returns {'deleted'|'voided'}
  */
-export async function deleteExpense(tripId, expenseId, userId) {
+export async function deleteExpense(tripId, expenseId, userId, { allowPaidOverride = false } = {}) {
+  await assertExpenseMutationAllowed(tripId, expenseId, allowPaidOverride);
   await releaseBookingLink(tripId, expenseId);
   const ref = doc(db, `trips/${tripId}/expenses`, expenseId);
   // Best-effort cleanup of line items
