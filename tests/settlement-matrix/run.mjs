@@ -396,7 +396,9 @@ const FAMILIES = [
         const gross = res.ledger.filter(e => e.from === g.from && e.to === r.to && e.remainingMinor > 0).reduce((s, e) => s + e.remainingMinor, 0);
         check(r.grossMinor === gross, 'P16 gross matches open bills');
         check(r.netMinor === Math.max(0, pairValue(res.transactions, g.from, r.to)), 'P16 net matches transactions (0 when the pair flips)');
-        check(r.grossMinor > 0 || r.netMinor > 0, 'P16 no empty rows');
+        check(r.grossMinor > 0 || r.netMinor > 0 || r.paidMinor > 0, 'P16 no empty rows');
+        const paid = res.ledger.filter(e => e.from === g.from && e.to === r.to).reduce((x, e) => x + e.settledMinor, 0);
+        check(r.paidMinor === paid, 'P16 paid total matches settled bills');
       }
       check(g.totalMinor === res.transactions.filter(t => t.from === g.from).reduce((s, t) => s + t.amountMinor, 0), 'P16 payer total');
     }

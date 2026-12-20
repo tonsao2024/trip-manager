@@ -59,3 +59,30 @@
   .tx-payer-recipients { padding-left: 14px !important; }
   .tx-recipient-row::before { left: -10px; }
 }
+
+/* Paid bills stay in the list: green strike line across the bill + a stamp. */
+.tx-bill-row.is-settled { opacity: .9 !important; }
+.tx-bill-row.is-settled .tx-source-title,
+.tx-bill-row.is-settled .tx-source-title a {
+  text-decoration: line-through;
+  text-decoration-color: #16a34a;
+  text-decoration-thickness: 2px;
+  color: var(--text-secondary) !important;
+}
+.tx-bill-row.is-settled .tx-signed { opacity: .75; }
+.tx-stamp-paid {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 1px 8px;
+  border: 2px solid #16a34a;
+  border-radius: 6px;
+  color: #16a34a;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .02em;
+  line-height: 1.5;
+  transform: rotate(-4deg);
+  background: color-mix(in srgb, #16a34a 8%, transparent);
+  white-space: nowrap;
+}
+.tx-recipient-amount .tx-stamp-paid { margin-top: 0; font-size: 12px; }
