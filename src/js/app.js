@@ -47,7 +47,7 @@ import { fetchSettlementData, recordTransfer, deleteTransfer } from './settlemen
 import { listMembers, createMember, updateMember, deleteMember, countMemberReferences, mapFunctionError, MEMBER_ROLES, hydrateMemberPhotos, reactivateLegacyRevoked } from './members/index.js';
 import { dayjs, formatDate, formatTime, formatDuration, getTripDays, determineUpNextDay, parseDurationInput, thaiDate, thaiDateRange } from './utils/date.js';
 import { expensesInThb, convertCurrency, formatCurrency, formatCurrencyHtml, formatAmount, parseCurrencyInput, moneyHtml, thbPlusLabelHtml, origTextChipHtml, getCurrencyDecimals, toMinor, fromMinor, calculateNetTotal, toThbMinor, resolveTripThbRate, rememberThbRate, distributeBudgetEqually, tripCurrencyList } from './utils/currency.js';
-import { calculateSettlement, buildSettlementStatements, transactionSources, cardSummary, pendingPayerExpenses, groupTransfersByPayer, groupOpenDebtsByPayer, pairBillItems, selectableBillItems } from './utils/settlement.js';
+import { calculateSettlement, buildSettlementStatements, transactionSources, cardSummary, pendingPayerExpenses, groupTransfersByPayer, groupOpenDebtsByPayer, pairBillItems, selectableBillItems } from './utils/settlement.js?v=2';
 import { debtMapColor, debtMapCanvas, debtMapNodeAngles, debtMapOrderNodes, debtMapEdgeGeometry, layoutDebtMapAmounts, completeDebtMapAmounts, debtMapEdgeRuns } from './utils/debtMap.js';
 import { splitCustom, splitEqual, participantsOf, averagePerPerson, scaleToTotal } from './utils/split.js';
 import { escapeHtml, sanitizeUrl } from './utils/sanitize.js';

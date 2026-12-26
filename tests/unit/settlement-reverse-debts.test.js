@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   calculateSettlement, groupOpenDebtsByPayer, planTransfer
 } from '../../src/js/utils/settlement.js';
@@ -342,4 +344,24 @@ export function testRandomWorldsKeepEveryDirectionConsistent() {
     }
     assertSettlementInvariants(state, groupOpenDebtsByPayer(state.ledger, state.transactions), `round ${round} final`);
   }
+}
+
+
+export function testChangedSettlementAssetsStayCacheBusted() {
+  // PR #96 changed app.js / utils/settlement.js / refresh.css but shipped them
+  // under unchanged URLs, and the Pages deploy for that merge then failed — so
+  // phones kept running the cached pre-fix modules and the all-paid stamp
+  // stayed. Guard the bust params so the fix actually reaches browsers:
+  // app.js is busted via its <script> query, settlement.js via its import
+  // query (both importers must agree on the same version), refresh.css via
+  // its <link> query.
+  const root = path.resolve(import.meta.dirname, '../..');
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert(html.includes('app.js?v=') && html.includes('settle-reverse=1'), 'index.html must bust app.js for the reverse-debt fix');
+  assert(html.includes('refresh.css?v=') && html.includes('settle-reverse=1'), 'index.html must bust refresh.css for the reverse amount style');
+  const app = fs.readFileSync(path.join(root, 'src/js/app.js'), 'utf8');
+  const transfers = fs.readFileSync(path.join(root, 'src/js/settlement/transfers.js'), 'utf8');
+  const ver = (src) => (src.match(/utils\/settlement\.js\?v=([\w-]+)/) || [])[1];
+  assert(ver(app), 'app.js must import utils/settlement.js with a ?v= cache buster');
+  eq(ver(transfers), ver(app), 'transfers.js must use the same settlement.js cache buster (one module instance)');
 }
