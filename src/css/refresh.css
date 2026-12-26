@@ -961,6 +961,4 @@ select.input { border-radius: var(--radius); }
 .tx-pick-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; max-height: 40vh; overflow: auto; }
 .tx-pick-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 10px; border: 1px solid var(--border-light); border-radius: 10px; font-size: 13px; }
 .tx-zero-net { font-weight: 600; color: var(--text-secondary); }
-/* Pair flipped: this payer owes nothing net, the recipient still owes them. */
-.tx-reverse-amount { font-weight: 700; color: var(--success); font-variant-numeric: tabular-nums; }
 .tx-gross-line { display: block; font-size: 11px; color: var(--text-secondary); font-weight: 400; }

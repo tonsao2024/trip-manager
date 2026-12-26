@@ -77,3 +77,17 @@ Results:
 | `npm test` (unit) | **327 passed, 0 failed** (13 new) |
 | `npm run test:settlement-matrix` | **520/520 cases, 5,200 rounds, 228,081 assertions passed** |
 | `npm run test:smoke` | 1 pre-existing failure (`#tr-select-bills` payment-sheet check) — verified identical on the base commit before this change; unrelated to this fix |
+
+## Addendum (same day, after the live screenshot)
+
+Live verification showed the fix working, but the owner asked for the summary
+row to stay in the same direction as the other amounts: the flipped pair's
+reverse amount is now shown as a **positive** figure (e.g. ฿115.00 under
+Thinida/Rossukon, ฿781.05 under Ekkapob/Rossukon — money the group head
+receives from the recipient), and the “สวนทาง: … ต้องจ่ายให้ …” explainer line
+was removed as confusing. The “จ่ายแล้วทั้งหมด” stamp logic is unchanged:
+it still only appears when nothing is open in either direction. Group totals
+(`รวมที่ต้องโอน`) are still the netted payer→recipient sums, so a reverse
+amount shown on a row is not added into that group's total — it is collected
+in the recipient's own payer group. `app.js`/`refresh.css` URLs were
+re-busted (`settle-reverse=2`) so browsers pick up this display change.
