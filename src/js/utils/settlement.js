@@ -565,20 +565,43 @@ export function planTransfer({ expenses = [], transfers = [], fromId, toId, amou
  *   - `grossMinor`: the open bills the payer still owes this recipient (before offset)
  *   - `netMinor`:   what remains after offset (0 when the pair nets to zero or the
  *                   other way round)
+ * and the mirror image in the opposite direction, so a row can never claim
+ * "paid in full" while the other person still owes this payer:
+ *   - `reverseGrossMinor`: open bills the recipient still owes the payer
+ *   - `reversePaidMinor`:  bills the recipient already paid the payer
+ *   - `reverseNetMinor`:   the netted transaction in the recipient → payer direction
+ *   - `signedNetMinor`:    `netMinor - reverseNetMinor` (negative when the pair
+ *                          flipped: the recipient is the one who must pay)
  * `totalMinor` is the payer's netted total, which equals the sum of their transactions.
  *
  * @param {Array} ledger        from settleEdges / calculateSettlement(...).ledger
  * @param {Array} transactions  from settleByBill / calculateSettlement(...).transactions
- * @returns {Array<{from:string,totalMinor:number,recipients:Array<{to:string,grossMinor:number,netMinor:number,items:Array}>}>}
+ * @returns {Array<{from:string,totalMinor:number,recipients:Array<{to:string,grossMinor:number,netMinor:number,paidMinor:number,reverseGrossMinor:number,reversePaidMinor:number,reverseNetMinor:number,signedNetMinor:number,items:Array}>}>}
  */
 export function groupOpenDebtsByPayer(ledger = [], transactions = []) {
+  // Keyed by JSON pair, never by joining ids with a separator: member ids are
+  // opaque strings and must survive any characters they happen to contain.
+  const pairKey = (from, to) => JSON.stringify([from, to]);
   const netOf = new Map();
-  const addNet = (from, to, amount) => netOf.set(`${from}|${to}`, (netOf.get(`${from}|${to}`) || 0) + amount);
   for (const t of transactions || []) {
     const amount = Math.round(Number(t?.amountMinor) || 0);
     if (!t?.from || !t?.to || t.from === t.to || amount <= 0) continue;
-    addNet(t.from, t.to, amount);
+    const key = pairKey(t.from, t.to);
+    const entry = netOf.get(key) || { from: t.from, to: t.to, amountMinor: 0 };
+    entry.amountMinor += amount;
+    netOf.set(key, entry);
   }
+  const netBetween = (from, to) => (netOf.get(pairKey(from, to))?.amountMinor || 0) - (netOf.get(pairKey(to, from))?.amountMinor || 0);
+
+  // Open/paid totals per directed pair, used for grossMinor and its mirror image.
+  const pairTotals = new Map();
+  const addPairTotal = (from, to, openMinor, paidMinor) => {
+    const key = pairKey(from, to);
+    const entry = pairTotals.get(key) || { grossMinor: 0, paidMinor: 0 };
+    entry.grossMinor += openMinor;
+    entry.paidMinor += paidMinor;
+    pairTotals.set(key, entry);
+  };
   const payers = new Map();
   const ensurePayer = (from) => {
     if (!payers.has(from)) payers.set(from, { from, totalMinor: 0, recipients: new Map() });
@@ -600,21 +623,31 @@ export function groupOpenDebtsByPayer(ledger = [], transactions = []) {
     if (open) row.grossMinor += e.remainingMinor;
     if (paid) row.paidMinor += e.settledMinor;
     row.items.push(e);
+    addPairTotal(e.from, e.to, open ? e.remainingMinor : 0, paid ? (Number(e.settledMinor) || 0) : 0);
   }
-  for (const [key, amount] of netOf) {
-    const [from, to] = key.split('|');
-    const net = amount - (netOf.get(`${to}|${from}`) || 0);
+  for (const { from, to } of netOf.values()) {
+    const net = netBetween(from, to);
     if (net > 0) ensureRecipient(from, to).netMinor = net;
   }
   // Every netted transaction must have a row, even when no open bill backs it (legacy records).
-  for (const [key] of netOf) {
-    const [from, to] = key.split('|');
+  for (const { from, to } of netOf.values()) {
     ensureRecipient(from, to);
   }
 
   return [...payers.values()].map(payer => {
     const recipients = [...payer.recipients.values()]
-      .map(r => ({ ...r, items: r.items.slice().sort((a, b) => b.remainingMinor - a.remainingMinor) }))
+      .map(r => {
+        const reverse = pairTotals.get(pairKey(r.to, payer.from)) || { grossMinor: 0, paidMinor: 0 };
+        const reverseNetMinor = Math.max(0, netBetween(r.to, payer.from));
+        return {
+          ...r,
+          reverseGrossMinor: reverse.grossMinor,
+          reversePaidMinor: reverse.paidMinor,
+          reverseNetMinor,
+          signedNetMinor: r.netMinor - reverseNetMinor,
+          items: r.items.slice().sort((a, b) => b.remainingMinor - a.remainingMinor)
+        };
+      })
       .sort((a, b) => b.netMinor - a.netMinor || b.grossMinor - a.grossMinor || String(a.to).localeCompare(String(b.to)));
     return {
       from: payer.from,

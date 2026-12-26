@@ -1,0 +1,345 @@
+import {
+  calculateSettlement, groupOpenDebtsByPayer, planTransfer
+} from '../../src/js/utils/settlement.js';
+
+// Regression suite for the screenshots reported on 2026-12-26:
+// Ekkapob's list showed Rossukon as "จ่ายแล้วทั้งหมด" (all paid) while her GALA
+// bill (+฿781.05, she still owes Ekkapob) was still open, and the same happened
+// under Thinida with ฿115.00. The netted amounts were correct; the row headline
+// only looked at one direction. These tests pin the reverse-direction fields
+// (reverseGrossMinor / reversePaidMinor / reverseNetMinor / signedNetMinor) and
+// the invariant that an all-paid stamp can never hide an open reverse debt —
+// for every member, in every direction.
+
+function assert(cond, msg) { if (!cond) throw new Error(msg); }
+function eq(actual, expected, label) {
+  const a = JSON.stringify(actual);
+  const b = JSON.stringify(expected);
+  if (a !== b) throw new Error(`${label}: expected ${b}, got ${a}`);
+}
+
+// Two-person bill: `payer` fronts 2×share, split equally → edge other→payer `share`.
+const bill = (id, title, payer, other, share, extra = {}) => ({
+  id, title, date: '2026-10-06', netTotalMinor: share * 2,
+  payments: [{ memberId: payer, amountMinor: share * 2 }],
+  allocations: [{ memberId: payer, amountMinor: share }, { memberId: other, amountMinor: share }],
+  ...extra
+});
+const itemTransfer = (id, from, to, amountMinor, expenseId) => ({
+  id, fromId: from, toId: to, amountMinor, expenseIds: [expenseId],
+  expenseItems: [{ expenseId, amountMinor }]
+});
+const membersOf = (...ids) => ids.map(id => ({ id, displayName: id }));
+const rowOf = (groups, from, to) => groups.find(g => g.from === from)?.recipients.find(r => r.to === to);
+const txnOf = (txns, from, to) => txns.find(t => t.from === from && t.to === to)?.amountMinor || 0;
+
+// Mirrors the headline precedence in app.js `remainingTransactionsHtml`.
+function headlineKind(r) {
+  if (r.netMinor > 0) return 'amount';
+  if (r.grossMinor <= 0 && r.reverseNetMinor > 0) return 'reverse-amount';
+  if (r.paidMinor > 0 && r.grossMinor <= 0 && r.reverseGrossMinor <= 0) return 'paid-all';
+  return 'net0';
+}
+
+/** Ledger ↔ transactions ↔ groups must agree for every member and every pair. */
+function assertSettlementInvariants({ balances, transactions, ledger }, groups, label) {
+  eq(balances.reduce((s, b) => s + b.net, 0), 0, `${label}: balances sum to zero`);
+  for (const b of balances) {
+    const inflow = transactions.filter(t => t.to === b.memberId).reduce((s, t) => s + t.amountMinor, 0);
+    const outflow = transactions.filter(t => t.from === b.memberId).reduce((s, t) => s + t.amountMinor, 0);
+    eq(inflow - outflow, b.net, `${label}: ${b.memberId} balance equals its transactions`);
+  }
+  const openSum = (from, to) => ledger.filter(e => e.from === from && e.to === to && e.remainingMinor > 0).reduce((s, e) => s + e.remainingMinor, 0);
+  const paidSum = (from, to) => ledger.filter(e => e.from === from && e.to === to).reduce((s, e) => s + (e.settledMinor || 0), 0);
+  for (const g of groups) {
+    eq(g.totalMinor, transactions.filter(t => t.from === g.from).reduce((s, t) => s + t.amountMinor, 0),
+      `${label}: ${g.from} total equals its outgoing transactions`);
+    for (const r of g.recipients) {
+      const at = `${label}: ${g.from}→${r.to}`;
+      eq(r.grossMinor, openSum(g.from, r.to), `${at} gross`);
+      eq(r.reverseGrossMinor, openSum(r.to, g.from), `${at} reverse gross`);
+      eq(r.paidMinor, paidSum(g.from, r.to), `${at} paid`);
+      eq(r.reversePaidMinor, paidSum(r.to, g.from), `${at} reverse paid`);
+      eq(r.netMinor, Math.max(0, txnOf(transactions, g.from, r.to) - txnOf(transactions, r.to, g.from)), `${at} net`);
+      eq(r.reverseNetMinor, Math.max(0, txnOf(transactions, r.to, g.from) - txnOf(transactions, g.from, r.to)), `${at} reverse net`);
+      eq(r.signedNetMinor, r.netMinor - r.reverseNetMinor, `${at} signed net`);
+      if (headlineKind(r) === 'paid-all') {
+        assert(r.reverseGrossMinor <= 0 && r.reverseNetMinor <= 0,
+          `${at}: "all paid" while a reverse debt is still open (reverseGross=${r.reverseGrossMinor}, reverseNet=${r.reverseNetMinor})`);
+      }
+    }
+  }
+  // Every open bill must be listed under its payer so it stays payable.
+  for (const e of ledger.filter(x => x.remainingMinor > 0)) {
+    assert(rowOf(groups, e.from, e.to), `${label}: open bill ${e.expenseId} (${e.from}→${e.to}) has no payer row`);
+  }
+}
+
+export function testScreenshot1EkkapobRossukonGalaReverseDebtIsShown() {
+  const members = membersOf('ek', 'ros');
+  const expenses = [
+    bill('thermal', 'เสื้อลองจอน จากเกาหลี', 'ros', 'ek', 45000),              // ek→ros 450.00
+    bill('gala', 'GALA Yuzawa Mountain field Lift Ticket', 'ek', 'ros', 78105) // ros→ek 781.05
+  ];
+  const transfers = [itemTransfer('t1', 'ek', 'ros', 45000, 'thermal')];
+  const res = calculateSettlement(expenses, members, transfers);
+  eq(res.transactions.map(t => [t.from, t.to, t.amountMinor]), [['ros', 'ek', 78105]], 'ros→ek GALA transaction survives');
+  const groups = groupOpenDebtsByPayer(res.ledger, res.transactions);
+  const ekRos = rowOf(groups, 'ek', 'ros');
+  eq([ekRos.grossMinor, ekRos.netMinor, ekRos.paidMinor, ekRos.reverseGrossMinor, ekRos.reversePaidMinor, ekRos.reverseNetMinor, ekRos.signedNetMinor],
+    [0, 0, 45000, 78105, 0, 78105, -78105], 'ek→ros row carries the reverse GALA debt');
+  eq(headlineKind(ekRos), 'reverse-amount', 'ek→ros headline is −฿781.05, not "all paid"');
+  const rosEk = rowOf(groups, 'ros', 'ek');
+  eq([rosEk.netMinor, rosEk.grossMinor, rosEk.reverseGrossMinor, rosEk.reversePaidMinor, rosEk.signedNetMinor],
+    [78105, 78105, 0, 45000, 78105], 'ros→ek row');
+  assertSettlementInvariants(res, groups, 'screenshot1');
+}
+
+export function testScreenshot2ThinidaRossukonLicenceReverseDebtIsShown() {
+  const members = membersOf('thi', 'ros');
+  const expenses = [
+    bill('thermal-thi', 'เสื้อลองจอน จากเกาหลี', 'ros', 'thi', 60000),        // thi→ros 600.00
+    bill('licence', 'ค่าธรรมเนียมใบขับขี่สากล1', 'thi', 'ros', 11500)          // ros→thi 115.00
+  ];
+  const transfers = [itemTransfer('t1', 'thi', 'ros', 60000, 'thermal-thi')];
+  const res = calculateSettlement(expenses, members, transfers);
+  eq(res.transactions.map(t => [t.from, t.to, t.amountMinor]), [['ros', 'thi', 11500]], 'ros→thi transaction');
+  const groups = groupOpenDebtsByPayer(res.ledger, res.transactions);
+  const thiRos = rowOf(groups, 'thi', 'ros');
+  eq([thiRos.grossMinor, thiRos.netMinor, thiRos.paidMinor, thiRos.reverseGrossMinor, thiRos.reverseNetMinor, thiRos.signedNetMinor],
+    [0, 0, 60000, 11500, 11500, -11500], 'thi→ros row carries the reverse licence debt');
+  eq(headlineKind(thiRos), 'reverse-amount', 'thi→ros headline is −฿115.00, not "all paid"');
+  assertSettlementInvariants(res, groups, 'screenshot2');
+}
+
+export function testBothScreenshotsCombinedEveryMemberReconciles() {
+  const members = membersOf('ek', 'ton', 'nut', 'thi', 'ros');
+  const expenses = [
+    bill('s1-ton-gross', 'Ton bill', 'ton', 'ek', 541888),       // ek→ton 5418.88
+    bill('s1-ton-gala', 'GALA share', 'ek', 'ton', 78105),        // ton→ek 781.05
+    bill('s1-nut', 'Nut bill', 'nut', 'ek', 115930),              // ek→nut 1159.30
+    bill('s1-thi', 'Thi bill', 'thi', 'ek', 11500),               // ek→thi 115.00
+    bill('ros-thermal-ek', 'เสื้อลองจอน จากเกาหลี', 'ros', 'ek', 45000), // ek→ros 450 PAID
+    bill('ros-gala', 'GALA Yuzawa Mountain field Lift Ticket', 'ek', 'ros', 78105), // ros→ek OPEN
+    bill('s2-nut-gross', 'Nut bill (Thi)', 'nut', 'thi', 409529), // thi→nut 4095.29
+    bill('s2-nut-rev', 'Nut share', 'thi', 'nut', 11500),         // nut→thi 115.00
+    bill('s2-ton-gross', 'Ton bill (Thi)', 'ton', 'thi', 248288), // thi→ton 2482.88
+    bill('s2-ton-rev', 'Ton share', 'thi', 'ton', 11500),         // ton→thi 115.00
+    bill('ros-thermal-thi', 'เสื้อลองจอน จากเกาหลี', 'ros', 'thi', 60000), // thi→ros 600 PAID
+    bill('ros-licence', 'ค่าธรรมเนียมใบขับขี่สากล1', 'thi', 'ros', 11500)  // ros→thi OPEN
+  ];
+  const transfers = [
+    itemTransfer('t-ek-ros', 'ek', 'ros', 45000, 'ros-thermal-ek'),
+    itemTransfer('t-thi-ros', 'thi', 'ros', 60000, 'ros-thermal-thi')
+  ];
+  const res = calculateSettlement(expenses, members, transfers);
+  // Exact headline numbers from both screenshots (satang).
+  eq(res.transactions.map(t => [t.from, t.to, t.amountMinor]).sort(),
+    [['ek', 'nut', 115930], ['ek', 'thi', 11500], ['ek', 'ton', 463783], ['ros', 'ek', 78105],
+     ['ros', 'thi', 11500], ['thi', 'nut', 398029], ['thi', 'ton', 236788]].sort(), 'netted transactions');
+  const groups = groupOpenDebtsByPayer(res.ledger, res.transactions);
+  eq(groups.find(g => g.from === 'ek').totalMinor, 591213, 'Ekkapob total to send ฿5,912.13');
+  eq(groups.find(g => g.from === 'thi').totalMinor, 634817, 'Thinida total to send ฿6,348.17');
+  eq(groups.find(g => g.from === 'ros').totalMinor, 89605, 'Rossukon total to send 781.05+115.00');
+  eq([rowOf(groups, 'ek', 'ton').grossMinor, rowOf(groups, 'ek', 'ton').reverseGrossMinor], [541888, 78105], 'ek→ton gross/reverse');
+  eq(headlineKind(rowOf(groups, 'ek', 'ros')), 'reverse-amount', 'ek→ros no longer claims all-paid');
+  eq(headlineKind(rowOf(groups, 'thi', 'ros')), 'reverse-amount', 'thi→ros no longer claims all-paid');
+  const paidAllRows = groups.flatMap(g => g.recipients.filter(r => headlineKind(r) === 'paid-all'));
+  eq(paidAllRows.length, 0, 'no row may claim all-paid while its reverse bills are open');
+  assertSettlementInvariants(res, groups, 'combined');
+}
+
+export function testFullyPaidBothDirectionsStillShowsPaidAll() {
+  const members = membersOf('A', 'B');
+  const expenses = [
+    bill('b1', 'B fronts', 'B', 'A', 10000), // A→B 100.00
+    bill('b2', 'A fronts', 'A', 'B', 4000)   // B→A 40.00
+  ];
+  const transfers = [itemTransfer('t1', 'A', 'B', 10000, 'b1'), itemTransfer('t2', 'B', 'A', 4000, 'b2')];
+  const res = calculateSettlement(expenses, members, transfers);
+  eq(res.transactions, [], 'nothing left to net');
+  const groups = groupOpenDebtsByPayer(res.ledger, res.transactions);
+  for (const [from, to, paid, revPaid] of [['A', 'B', 10000, 4000], ['B', 'A', 4000, 10000]]) {
+    const r = rowOf(groups, from, to);
+    eq([r.grossMinor, r.netMinor, r.paidMinor, r.reverseGrossMinor, r.reversePaidMinor, r.reverseNetMinor],
+      [0, 0, paid, 0, revPaid, 0], `${from}→${to} fully paid both ways`);
+    eq(headlineKind(r), 'paid-all', `${from}→${to} may show the paid-all stamp`);
+  }
+  assertSettlementInvariants(res, groups, 'fully-paid');
+}
+
+export function testZeroNetEqualOpenBillsKeepBothDirectionsVisible() {
+  const members = membersOf('A', 'B');
+  const expenses = [
+    bill('b1', 'B fronts', 'B', 'A', 10000), // A→B 100 open
+    bill('b2', 'A fronts', 'A', 'B', 10000)  // B→A 100 open
+  ];
+  const res = calculateSettlement(expenses, members, []);
+  eq(res.transactions, [], 'pair nets to zero');
+  const groups = groupOpenDebtsByPayer(res.ledger, res.transactions);
+  for (const [from, to] of [['A', 'B'], ['B', 'A']]) {
+    const r = rowOf(groups, from, to);
+    eq([r.grossMinor, r.netMinor, r.reverseGrossMinor, r.reverseNetMinor, r.signedNetMinor],
+      [10000, 0, 10000, 0, 0], `${from}→${to} zero-net`);
+    eq(headlineKind(r), 'net0', `${from}→${to} headline`);
+  }
+  assertSettlementInvariants(res, groups, 'zero-net');
+}
+
+export function testNetPositivePairReverseIsAlreadyOffsetInNet() {
+  const members = membersOf('ek', 'ton');
+  const expenses = [
+    bill('big', 'Ton fronts', 'ton', 'ek', 541888), // ek→ton 5418.88 gross
+    bill('gala', 'Ek fronts gala', 'ek', 'ton', 78105) // ton→ek 781.05 gross
+  ];
+  const res = calculateSettlement(expenses, members, []);
+  eq(res.transactions.map(t => [t.from, t.to, t.amountMinor]), [['ek', 'ton', 463783]], 'netted 4637.83');
+  const groups = groupOpenDebtsByPayer(res.ledger, res.transactions);
+  const ekTon = rowOf(groups, 'ek', 'ton');
+  eq([ekTon.netMinor, ekTon.grossMinor, ekTon.reverseGrossMinor, ekTon.reverseNetMinor, ekTon.signedNetMinor],
+    [463783, 541888, 78105, 0, 463783], 'ek→ton: reverse gross is shown, reverse net is already offset');
+  eq(headlineKind(ekTon), 'amount', 'ek→ton headline stays the net amount');
+  assertSettlementInvariants(res, groups, 'net-positive');
+}
+
+export function testPlainTransferDoesNotFakePaidAll() {
+  const members = membersOf('ek', 'ros');
+  const expenses = [
+    bill('thermal', 'thermal', 'ros', 'ek', 45000),
+    bill('gala', 'gala', 'ek', 'ros', 78105)
+  ];
+  // A plain (non-item) payment: the ledger bill stays gross-open, the money
+  // nets as an adjustment — the row must not claim the bill itself was paid.
+  const transfers = [{ id: 't1', fromId: 'ek', toId: 'ros', amountMinor: 45000 }];
+  const res = calculateSettlement(expenses, members, transfers);
+  eq(res.transactions.map(t => [t.from, t.to, t.amountMinor]), [['ros', 'ek', 78105]], 'reverse net survives plain payment');
+  const groups = groupOpenDebtsByPayer(res.ledger, res.transactions);
+  const r = rowOf(groups, 'ek', 'ros');
+  eq([r.grossMinor, r.paidMinor, r.netMinor, r.reverseGrossMinor, r.reverseNetMinor], [45000, 0, 0, 78105, 78105], 'plain-transfer row');
+  eq(headlineKind(r), 'net0', 'gross bills remain open in this direction');
+  assertSettlementInvariants(res, groups, 'plain-transfer');
+}
+
+export function testPartlyPaidItemKeepsGrossReverseAndNetSeparate() {
+  const members = membersOf('ek', 'ros');
+  const expenses = [
+    bill('thermal', 'thermal', 'ros', 'ek', 45000),
+    bill('gala', 'gala', 'ek', 'ros', 78105)
+  ];
+  const transfers = [itemTransfer('t1', 'ek', 'ros', 10000, 'thermal')]; // only 100.00 of the 450 bill
+  const res = calculateSettlement(expenses, members, transfers);
+  eq(res.transactions.map(t => [t.from, t.to, t.amountMinor]), [['ros', 'ek', 43105]], '781.05 − 350.00 still open = 431.05');
+  const groups = groupOpenDebtsByPayer(res.ledger, res.transactions);
+  const r = rowOf(groups, 'ek', 'ros');
+  eq([r.grossMinor, r.paidMinor, r.netMinor, r.reverseGrossMinor, r.reverseNetMinor, r.signedNetMinor],
+    [35000, 10000, 0, 78105, 43105, -43105], 'partly-paid row');
+  assertSettlementInvariants(res, groups, 'partly-paid');
+}
+
+export function testLegacyTransactionsWithoutBillsGroupBothDirections() {
+  const groups = groupOpenDebtsByPayer([], [
+    { from: 'A', to: 'B', amountMinor: 5000 },
+    { from: 'B', to: 'A', amountMinor: 2000 },
+    { from: 'A', to: 'B', amountMinor: 1000 }
+  ]);
+  const ab = rowOf(groups, 'A', 'B');
+  eq([ab.netMinor, ab.grossMinor, ab.reverseNetMinor, ab.signedNetMinor], [4000, 0, 0, 4000], 'A→B legacy net 6000−2000');
+  const ba = rowOf(groups, 'B', 'A');
+  eq([ba.netMinor, ba.grossMinor, ba.reverseNetMinor, ba.signedNetMinor], [0, 0, 4000, -4000], 'B→A flipped legacy');
+  eq(headlineKind(ba), 'reverse-amount', 'B→A with no bills and no gross still shows the reverse amount');
+}
+
+export function testMemberIdsContainingSeparatorsSurviveGrouping() {
+  const members = membersOf('a|1', 'b|2');
+  const expenses = [
+    bill('x1', 'a fronts', 'a|1', 'b|2', 10000), // b|2→a|1 100
+    bill('x2', 'b fronts', 'b|2', 'a|1', 3000)   // a|1→b|2 30
+  ];
+  const res = calculateSettlement(expenses, members, []);
+  eq(res.transactions.map(t => [t.from, t.to, t.amountMinor]), [['b|2', 'a|1', 7000]], 'transaction ids intact');
+  const groups = groupOpenDebtsByPayer(res.ledger, res.transactions);
+  const r = rowOf(groups, 'a|1', 'b|2');
+  assert(r, 'row for a|1→b|2 must exist with intact ids');
+  eq([r.grossMinor, r.netMinor, r.reverseGrossMinor, r.reverseNetMinor], [3000, 0, 10000, 7000], 'separator-id row fields');
+  assertSettlementInvariants(res, groups, 'separator-ids');
+}
+
+export function testVoidedEstimatedAndPendingBillsStayOutOfReverseTotals() {
+  const members = membersOf('ek', 'ros');
+  const expenses = [
+    bill('thermal', 'thermal', 'ros', 'ek', 45000),
+    bill('gala', 'gala', 'ek', 'ros', 78105),
+    bill('voided', 'voided', 'ek', 'ros', 99999, { status: 'voided' }),
+    bill('estimated', 'estimated', 'ros', 'ek', 77700, { isEstimated: true }),
+    { id: 'pending', title: 'pending', netTotalMinor: 55500, payerPending: true, payments: [],
+      allocations: [{ memberId: 'ek', amountMinor: 55500 }] }
+  ];
+  const transfers = [itemTransfer('t1', 'ek', 'ros', 45000, 'thermal')];
+  const res = calculateSettlement(expenses, members, transfers);
+  eq(res.transactions.map(t => [t.from, t.to, t.amountMinor]), [['ros', 'ek', 78105]], 'excluded bills change nothing');
+  const groups = groupOpenDebtsByPayer(res.ledger, res.transactions);
+  eq(rowOf(groups, 'ek', 'ros').reverseGrossMinor, 78105, 'reverse gross excludes voided/estimated/pending');
+  assertSettlementInvariants(res, groups, 'excluded-bills');
+}
+
+export function testSelfEdgesAndEmptyInputsAreIgnored() {
+  eq(groupOpenDebtsByPayer(), [], 'empty input');
+  eq(groupOpenDebtsByPayer([], []), [], 'no bills, no transactions');
+  const groups = groupOpenDebtsByPayer(
+    [{ expenseId: 's', from: 'A', to: 'A', amountMinor: 100, remainingMinor: 100, settledMinor: 0 },
+     { expenseId: 's2', from: '', to: 'B', amountMinor: 5, remainingMinor: 5, settledMinor: 0 }],
+    [{ from: 'A', to: 'A', amountMinor: 10 }, { from: 'A', to: '', amountMinor: 10 }]
+  );
+  eq(groups, [], 'self / missing-member edges dropped');
+}
+
+export function testRandomWorldsKeepEveryDirectionConsistent() {
+  // Property sweep: random multi-payer worlds + random valid payments (item
+  // payments at gross, plain payments at the netted amount). After every step,
+  // each member's balance must equal their transactions, and every recipient
+  // row's gross/paid/net and their reverse mirrors must match the ledger.
+  let seed = 20261226;
+  const rnd = n => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+  const people = ['P1', 'P2', 'P3', 'P4'];
+  const members = membersOf(...people);
+  const equalShares = (ids, total) => ids.map((memberId, i) => ({
+    memberId, amountMinor: Math.floor(total / ids.length) + (i < total % ids.length ? 1 : 0)
+  }));
+  for (let round = 0; round < 300; round++) {
+    const expenses = [];
+    const count = 1 + rnd(6);
+    for (let e = 0; e < count; e++) {
+      const total = 100 + rnd(20000);
+      const payers = people.filter(() => rnd(3) === 0);
+      if (!payers.length) payers.push(people[rnd(people.length)]);
+      const payments = [];
+      let left = total;
+      payers.forEach((memberId, i) => {
+        const amount = i === payers.length - 1 ? left : Math.floor(left * rnd(100) / 100);
+        left -= amount;
+        payments.push({ memberId, amountMinor: amount });
+      });
+      expenses.push({
+        id: `e${round}-${e}`, title: 'x', date: '2026-10-06', netTotalMinor: total,
+        payments, allocations: equalShares(people, total)
+      });
+    }
+    const transfers = [];
+    let state = calculateSettlement(expenses, members, transfers);
+    const steps = rnd(4);
+    for (let s = 0; s < steps; s++) {
+      const open = state.ledger.filter(x => x.remainingMinor > 0);
+      if (!open.length) break;
+      const edge = open[rnd(open.length)];
+      try {
+        const plan = rnd(2)
+          ? planTransfer({ expenses, transfers, fromId: edge.from, toId: edge.to, amountMinor: edge.remainingMinor, expenseIds: [edge.expenseId] })
+          : planTransfer({ expenses, transfers, fromId: edge.from, toId: edge.to, amountMinor: Math.min(edge.remainingMinor, 1 + rnd(edge.remainingMinor)) });
+        transfers.push({ id: `tr${round}-${s}`, fromId: edge.from, toId: edge.to, amountMinor: plan.amountMinor, expenseIds: plan.expenseIds, expenseItems: plan.expenseItems });
+      } catch { /* plain amount above the pair net: skip this step */ }
+      state = calculateSettlement(expenses, members, transfers);
+      assertSettlementInvariants(state, groupOpenDebtsByPayer(state.ledger, state.transactions), `round ${round} step ${s}`);
+    }
+    assertSettlementInvariants(state, groupOpenDebtsByPayer(state.ledger, state.transactions), `round ${round} final`);
+  }
+}
