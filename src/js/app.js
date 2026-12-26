@@ -10544,7 +10544,7 @@ async function renderSettlement(params) {
           <button class="btn btn-ghost btn-sm tx-tool-btn" data-tx-toggle data-tx-state="closed" type="button" aria-expanded="false">${icon('unfold-vertical', 'w-3.5 h-3.5')} ${th('ขยายทั้งหมด','Expand all')}</button>
         </div>
       </div>
-      <p class="tx-legend text-xs text-[var(--text-secondary)] mb-3">${th('ยอดด้านบนคือยอดสุทธิหลังหักกลบ · ในแต่ละกลุ่ม − คือที่คนนั้นต้องจ่าย และ + คือที่คนนั้นได้รับ · ยอดติดลบคืออีกฝ่ายยังต้องจ่ายกลับให้คนนี้','Top amounts are netted. Open details to see every bill (+ received / − sent). A negative amount means the other person still owes this payer.')}</p>
+      <p class="tx-legend text-xs text-[var(--text-secondary)] mb-3">${th('ยอดด้านบนคือยอดสุทธิหลังหักกลบ · ในแต่ละกลุ่ม − คือที่คนนั้นต้องจ่าย และ + คือที่คนนั้นได้รับ','Top amounts are netted. Open details to see every bill (+ received / − sent).')}</p>
       <div class="tx-list" id="tx-list">${payerGroups.map((group, index) => {
         const from = state.membersMap[group.from] || {};
         // v49: the head no longer repeats “ต้องโอนให้ …” — the recipient rows below
@@ -10573,31 +10573,28 @@ async function renderSettlement(params) {
               // "Paid in full" is only true when nothing is open in EITHER direction.
               // When this payer's bills to the recipient are all settled but the
               // recipient still owes this payer (the reverse bills listed below),
-              // the row must show that reverse amount — negative, because this
-              // payer receives it — instead of a misleading all-paid stamp. The
-              // reverse bills themselves are paid from the recipient's own group.
+              // the row shows that reverse amount as a positive summary figure —
+              // the same direction as every other amount in the column (money
+              // this payer receives from the recipient; it is not part of this
+              // group's "total to send", which stays the netted payer→recipient
+              // sum). No explanatory reverse line: it only confused. The reverse
+              // bills themselves are paid from the recipient's own group.
               const reverseNet = recipient.reverseNetMinor || 0;
               const reverseGross = recipient.reverseGrossMinor || 0;
-              const reverseOwed = reverseNet > 0 ? reverseNet : reverseGross;
-              const toName = to.displayName || th('สมาชิก', 'Member');
-              const fromName = from.displayName || th('สมาชิก', 'Member');
               const headline = recipient.netMinor > 0
                 ? moneyPair(recipient.netMinor)
                 : recipient.grossMinor <= 0 && reverseNet > 0
-                  ? `<span class="tx-reverse-amount">−${moneyPair(reverseNet)}</span>`
+                  ? moneyPair(reverseNet)
                   : recipient.paidMinor > 0 && recipient.grossMinor <= 0 && reverseGross <= 0
                     ? `<span class="tx-stamp-paid">${th('จ่ายแล้วทั้งหมด', 'All paid')}</span>`
                     : `<span class="tx-zero-net">${th('สุทธิ 0', 'Net 0')}</span>`;
-              const reverseLine = !recipient.netMinor && reverseOwed > 0
-                ? `<small class="tx-gross-line">${th(`สวนทาง: ${escapeHtml(toName)} ต้องจ่ายให้ ${escapeHtml(fromName)}`, `Reverse: ${escapeHtml(toName)} still owes ${escapeHtml(fromName)}`)} ${money(reverseOwed)}</small>`
-                : '';
               return `<div class="tx-row tx-recipient-row" data-tx-recipient="${escapeHtml(recipient.to)}" data-tx-net="${recipient.netMinor}">
                 <div class="tx-recipient-head">
                   <button type="button" class="tx-person-link tx-recipient-person" data-settle-person="${escapeHtml(recipient.to)}" aria-label="${escapeHtml(th(`ดูรายการค่าใช้จ่ายของ ${to.displayName || 'สมาชิก'}`, `View expenses for ${to.displayName || 'member'}`))}">
                     <span class="avatar" style="${avatarStyle(to.color)};width:28px;height:28px;font-size:12px;">${to.photoURL ? `<img decoding="async" src="${escapeHtml(to.photoURL)}" class="w-full h-full rounded-full object-cover" alt="">` : escapeHtml(getInitials(to.displayName || ''))}</span>
                     <span class="min-w-0"><small>${th('โอนให้','Pay to')}</small><b class="block truncate">${escapeHtml(to.displayName || th('สมาชิก','Member'))}</b></span>
                   </button>
-                  <div class="tx-recipient-amount">${headline}${recipient.grossMinor > 0 ? `<small class="tx-gross-line">${th('ค้างรวมก่อนหักกลบ', 'Open before offset')} ${money(recipient.grossMinor)}</small>` : ''}${reverseLine}</div>
+                  <div class="tx-recipient-amount">${headline}${recipient.grossMinor > 0 ? `<small class="tx-gross-line">${th('ค้างรวมก่อนหักกลบ', 'Open before offset')} ${money(recipient.grossMinor)}</small>` : ''}</div>
                   <div class="tx-row-actions no-export">
                   ${canPay && recipient.netMinor > 0 ? `<button class="btn btn-secondary btn-sm no-export" type="button" data-settle-pay data-settle-from="${escapeHtml(group.from)}" data-settle-to="${escapeHtml(recipient.to)}" data-settle-amount="${recipient.netMinor}">${th('จ่ายแล้ว', 'Mark paid')}</button>` : ''}
                   </div>

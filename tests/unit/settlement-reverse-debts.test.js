@@ -35,7 +35,9 @@ const membersOf = (...ids) => ids.map(id => ({ id, displayName: id }));
 const rowOf = (groups, from, to) => groups.find(g => g.from === from)?.recipients.find(r => r.to === to);
 const txnOf = (txns, from, to) => txns.find(t => t.from === from && t.to === to)?.amountMinor || 0;
 
-// Mirrors the headline precedence in app.js `remainingTransactionsHtml`.
+// Mirrors the headline precedence in app.js `remainingTransactionsHtml`
+// (reverse amounts are shown as positive summary figures, like every other
+// amount in the column — never negative, and with no reverse explainer line).
 function headlineKind(r) {
   if (r.netMinor > 0) return 'amount';
   if (r.grossMinor <= 0 && r.reverseNetMinor > 0) return 'reverse-amount';
@@ -90,7 +92,7 @@ export function testScreenshot1EkkapobRossukonGalaReverseDebtIsShown() {
   const ekRos = rowOf(groups, 'ek', 'ros');
   eq([ekRos.grossMinor, ekRos.netMinor, ekRos.paidMinor, ekRos.reverseGrossMinor, ekRos.reversePaidMinor, ekRos.reverseNetMinor, ekRos.signedNetMinor],
     [0, 0, 45000, 78105, 0, 78105, -78105], 'ek→ros row carries the reverse GALA debt');
-  eq(headlineKind(ekRos), 'reverse-amount', 'ek→ros headline is −฿781.05, not "all paid"');
+  eq(headlineKind(ekRos), 'reverse-amount', 'ek→ros headline is the positive reverse amount ฿781.05, not "all paid"');
   const rosEk = rowOf(groups, 'ros', 'ek');
   eq([rosEk.netMinor, rosEk.grossMinor, rosEk.reverseGrossMinor, rosEk.reversePaidMinor, rosEk.signedNetMinor],
     [78105, 78105, 0, 45000, 78105], 'ros→ek row');
@@ -110,7 +112,7 @@ export function testScreenshot2ThinidaRossukonLicenceReverseDebtIsShown() {
   const thiRos = rowOf(groups, 'thi', 'ros');
   eq([thiRos.grossMinor, thiRos.netMinor, thiRos.paidMinor, thiRos.reverseGrossMinor, thiRos.reverseNetMinor, thiRos.signedNetMinor],
     [0, 0, 60000, 11500, 11500, -11500], 'thi→ros row carries the reverse licence debt');
-  eq(headlineKind(thiRos), 'reverse-amount', 'thi→ros headline is −฿115.00, not "all paid"');
+  eq(headlineKind(thiRos), 'reverse-amount', 'thi→ros headline is the positive reverse amount ฿115.00, not "all paid"');
   assertSettlementInvariants(res, groups, 'screenshot2');
 }
 
@@ -357,8 +359,10 @@ export function testChangedSettlementAssetsStayCacheBusted() {
   // its <link> query.
   const root = path.resolve(import.meta.dirname, '../..');
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  assert(html.includes('app.js?v=') && html.includes('settle-reverse=1'), 'index.html must bust app.js for the reverse-debt fix');
-  assert(html.includes('refresh.css?v=') && html.includes('settle-reverse=1'), 'index.html must bust refresh.css for the reverse amount style');
+  const busts = [...html.matchAll(/settle-reverse=(\w+)/g)].map(m => m[1]);
+  assert(html.includes('app.js?v=') && busts.length >= 2, 'index.html must bust app.js for the reverse-debt fix');
+  assert(html.includes('refresh.css?v='), 'index.html must bust refresh.css for the reverse amount style');
+  assert(busts.every(v => v === busts[0]), `app.js and refresh.css settle-reverse busts must match (got ${busts.join(',')})`);
   const app = fs.readFileSync(path.join(root, 'src/js/app.js'), 'utf8');
   const transfers = fs.readFileSync(path.join(root, 'src/js/settlement/transfers.js'), 'utf8');
   const ver = (src) => (src.match(/utils\/settlement\.js\?v=([\w-]+)/) || [])[1];
