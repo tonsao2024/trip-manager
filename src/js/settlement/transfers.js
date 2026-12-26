@@ -4,7 +4,7 @@
 import { db, serverTimestamp } from '../firebase.js';
 import { collection, doc, getDocFromServer, getDocsFromServer, runTransaction } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { expensesInThb } from '../utils/currency.js';
-import { planTransfer, transactionSources } from '../utils/settlement.js';
+import { planTransfer, transactionSources } from '../utils/settlement.js?v=2';
 
 // A versioned guard serializes payment and undo operations. The balance is read
 // from the server after the guard; a changed guard aborts instead of retrying a
