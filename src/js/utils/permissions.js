@@ -11,8 +11,13 @@ const CACHE_TTL = 60 * 1000;
 const cache = new Map(); // tripId -> { data, ts }
 
 export function clearPermissionsCache(tripId = null) {
-  if (tripId) cache.delete(tripId);
-  else cache.clear();
+  if (!tripId) { cache.clear(); return; }
+  // Cache keys are `${tripId}:${uid}` — deleting the bare tripId would leave
+  // every entry behind (the header refresh and the paid-item admin check both
+  // rely on this actually clearing).
+  for (const key of [...cache.keys()]) {
+    if (key === tripId || key.startsWith(`${tripId}:`)) cache.delete(key);
+  }
 }
 
 /**

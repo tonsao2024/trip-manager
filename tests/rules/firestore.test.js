@@ -18,6 +18,7 @@ import {
   getDocs,
   limit,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -588,5 +589,154 @@ describe('Firestore security rules', () => {
     await assertFails(getDocs(collection(memberDb, 'trips', tripId, 'joinRequests')));
     await assertFails(updateDoc(doc(outsiderDb, 'trips', tripId, 'joinRequests', memberUid), { status: 'approved' }));
     await assertSucceeds(updateDoc(doc(adminDb, 'trips', tripId, 'joinRequests', memberUid), { status: 'approved' }));
+  });
+
+  it('locks paid expenses behind admin-approved unlocks, including transfer undo', async () => {
+    const adminDb = dbFor(adminUid);
+    const memberDb = dbFor(memberUid);
+    const coadminDb = dbFor(coadminUid);
+    const expensePath = ['trips', tripId, 'expenses', 'exp-paid'];
+    await assertSucceeds(setDoc(doc(adminDb, ...expensePath), { title: 'Paid bill', version: 1 }));
+
+    // A member's payment starts `pending` ("รอแอดมินตรวจสอบ"): no lock yet,
+    // and the bill stays editable (mirrors settlement/transfers.js).
+    const transferRef = doc(memberDb, 'trips', tripId, 'transfers', 'tx-1');
+    const guardRef = doc(memberDb, 'trips', tripId, 'settlements', '_transferGuard');
+    const lockRef = doc(memberDb, 'trips', tripId, 'paidLocks', 'exp-paid');
+    const pendingTransfer = {
+      fromId: memberUid, toId: adminUid, amountMinor: 1000, currency: 'THB',
+      expenseIds: ['exp-paid'],
+      expenseItems: [{ expenseId: 'exp-paid', title: 'Paid bill', amountMinor: 1000 }],
+      approvalStatus: 'pending', reviewedBy: null, reviewedAt: null,
+      createdBy: memberUid, createdAt: serverTimestamp()
+    };
+    await assertSucceeds(runTransaction(memberDb, async (tx) => {
+      tx.set(transferRef, pendingTransfer);
+      tx.set(guardRef, { version: 1, transferId: 'tx-1', operation: 'create' });
+    }));
+    assert.equal((await assertSucceeds(getDoc(lockRef))).exists(), false, 'a pending payment locks nothing yet');
+
+    // The bill is still open until an admin approves the payment.
+    await assertSucceeds(updateDoc(doc(memberDb, ...expensePath), { title: 'still open' }));
+
+    // The member cannot mark their own payment approved — neither at create
+    // time nor by updating the pending record — and a co-admin cannot either.
+    const forgedRef = doc(memberDb, 'trips', tripId, 'transfers', 'tx-forged');
+    await assertFails(runTransaction(memberDb, async (tx) => {
+      tx.set(forgedRef, { ...pendingTransfer, approvalStatus: 'approved' });
+      tx.set(guardRef, { version: 2, transferId: 'tx-forged', operation: 'create' });
+    }));
+    const reviewFields = (uid) => ({
+      approvalStatus: 'approved', reviewedBy: uid,
+      reviewedAt: serverTimestamp(), updatedAt: serverTimestamp()
+    });
+    await assertFails(updateDoc(transferRef, reviewFields(memberUid)));
+    await assertFails(updateDoc(doc(coadminDb, 'trips', tripId, 'transfers', 'tx-1'), reviewFields(coadminUid)));
+
+    // The trip admin approves through the guarded review write: the record
+    // counts from now on and its bills lock in the same transaction.
+    await assertSucceeds(runTransaction(adminDb, async (tx) => {
+      tx.update(doc(adminDb, 'trips', tripId, 'transfers', 'tx-1'), reviewFields(adminUid));
+      tx.set(doc(adminDb, 'trips', tripId, 'settlements', '_transferGuard'), { version: 2, transferId: 'tx-1', operation: 'review' });
+      tx.set(doc(adminDb, 'trips', tripId, 'paidLocks', 'exp-paid'), { expenseId: 'exp-paid', transferId: 'tx-1', lockedBy: adminUid, lockedAt: serverTimestamp() }, { merge: true });
+    }));
+    assert.equal((await assertSucceeds(getDoc(lockRef))).exists(), true, 'approval locks the bill');
+
+    // Locked: neither the member nor an admin may change the expense yet.
+    await assertFails(updateDoc(doc(memberDb, ...expensePath), { title: 'hacked' }));
+    await assertFails(updateDoc(doc(adminDb, ...expensePath), { title: 'admin edit' }));
+    await assertFails(deleteDoc(doc(memberDb, ...expensePath)));
+
+    const unlockFields = (over = {}) => ({
+      unlockId: 'expense__exp-paid__edit', kind: 'expense', action: 'edit',
+      expenseId: 'exp-paid', transferId: null, title: 'Paid bill', amountMinor: 1000,
+      currency: 'THB', reason: '', status: 'pending', requestedBy: memberUid,
+      requestedByName: 'Trip Member', approvedBy: null, approvedByName: '', approvedAt: null,
+      decidedBy: null, decidedByName: '', decidedAt: null, consumedBy: null, consumedAt: null,
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(), ...over
+    });
+    const editUnlockPath = ['trips', tripId, 'paidUnlocks', 'expense__exp-paid__edit'];
+    const decision = (uid, name) => ({
+      approvedBy: uid, approvedByName: name, approvedAt: serverTimestamp(),
+      decidedBy: uid, decidedByName: name, decidedAt: serverTimestamp(), updatedAt: serverTimestamp()
+    });
+
+    // The member files a request; self-approval and co-admin approval fail.
+    await assertSucceeds(setDoc(doc(memberDb, ...editUnlockPath), unlockFields()));
+    await assertFails(updateDoc(doc(memberDb, ...editUnlockPath), { status: 'approved', ...decision(memberUid, 'Trip Member') }));
+    await assertFails(updateDoc(doc(coadminDb, ...editUnlockPath), { status: 'approved', ...decision(coadminUid, 'Co Admin') }));
+    // Still pending: the expense stays locked.
+    await assertFails(updateDoc(doc(memberDb, ...expensePath), { title: 'too soon' }));
+
+    // The trip admin approves; only the requester may spend the approval.
+    await assertSucceeds(updateDoc(doc(adminDb, ...editUnlockPath), { status: 'approved', ...decision(adminUid, 'Trip Admin') }));
+    await assertFails(updateDoc(doc(coadminDb, ...expensePath), { title: 'coadmin edit' }));
+    await assertSucceeds(updateDoc(doc(memberDb, ...expensePath), { title: 'fixed with approval' }));
+    await assertSucceeds(updateDoc(doc(memberDb, ...editUnlockPath), {
+      status: 'consumed', consumedBy: memberUid, consumedAt: serverTimestamp(), updatedAt: serverTimestamp()
+    }));
+    // Consumed: the lock bites again.
+    await assertFails(updateDoc(doc(memberDb, ...expensePath), { title: 'second edit' }));
+
+    // Undoing the paid transfer needs its own approved unlock.
+    const undoPath = ['trips', tripId, 'paidUnlocks', 'transfer__tx-1__undo'];
+    await assertSucceeds(setDoc(doc(memberDb, ...undoPath), unlockFields({
+      unlockId: 'transfer__tx-1__undo', kind: 'transfer', action: 'undo',
+      expenseId: null, transferId: 'tx-1'
+    })));
+    const undoTx = (consume) => runTransaction(memberDb, async (tx) => {
+      if (consume) {
+        const snap = await tx.get(doc(memberDb, ...undoPath));
+        assert.equal(snap.data().status, 'approved');
+      }
+      tx.delete(transferRef);
+      tx.set(guardRef, { version: 2, transferId: 'tx-1', operation: 'delete' });
+      if (consume) {
+        tx.update(doc(memberDb, ...undoPath), {
+          status: 'consumed', consumedBy: memberUid, consumedAt: serverTimestamp(), updatedAt: serverTimestamp()
+        });
+        tx.delete(lockRef);
+      }
+    });
+    await assertFails(undoTx(false));
+    await assertSucceeds(updateDoc(doc(adminDb, ...undoPath), { status: 'approved', ...decision(adminUid, 'Trip Admin') }));
+    await assertSucceeds(undoTx(true));
+
+    // The undo removed the lock, so the expense is editable again.
+    await assertSucceeds(updateDoc(doc(memberDb, ...expensePath), { title: 'free again' }));
+
+    // A declined pending payment never locks; only an admin may remove the
+    // rejected record afterwards.
+    await assertSucceeds(runTransaction(memberDb, async (tx) => {
+      tx.set(doc(memberDb, 'trips', tripId, 'transfers', 'tx-2'), pendingTransfer);
+      tx.set(guardRef, { version: 3, transferId: 'tx-2', operation: 'create' });
+    }));
+    await assertSucceeds(runTransaction(adminDb, async (tx) => {
+      tx.update(doc(adminDb, 'trips', tripId, 'transfers', 'tx-2'), { ...reviewFields(adminUid), approvalStatus: 'rejected' });
+      tx.set(doc(adminDb, 'trips', tripId, 'settlements', '_transferGuard'), { version: 4, transferId: 'tx-2', operation: 'review' });
+    }));
+    assert.equal((await assertSucceeds(getDoc(lockRef))).exists(), false, 'a rejected payment locks nothing');
+    await assertSucceeds(updateDoc(doc(memberDb, ...expensePath), { title: 'still editable' }));
+    const deleteTx2 = (db) => runTransaction(db, async (tx) => {
+      tx.delete(doc(db, 'trips', tripId, 'transfers', 'tx-2'));
+      tx.set(doc(db, 'trips', tripId, 'settlements', '_transferGuard'), { version: 5, transferId: 'tx-2', operation: 'delete' });
+    });
+    await assertFails(deleteTx2(memberDb));
+    await assertSucceeds(deleteTx2(adminDb));
+
+    // The recorder may cancel their own still-pending payment (no unlock
+    // needed); anyone else may not.
+    await assertSucceeds(runTransaction(memberDb, async (tx) => {
+      tx.set(doc(memberDb, 'trips', tripId, 'transfers', 'tx-3'), { ...pendingTransfer, expenseIds: [], expenseItems: [] });
+      tx.set(guardRef, { version: 6, transferId: 'tx-3', operation: 'create' });
+    }));
+    await assertFails(runTransaction(coadminDb, async (tx) => {
+      tx.delete(doc(coadminDb, 'trips', tripId, 'transfers', 'tx-3'));
+      tx.set(doc(coadminDb, 'trips', tripId, 'settlements', '_transferGuard'), { version: 7, transferId: 'tx-3', operation: 'delete' });
+    }));
+    await assertSucceeds(runTransaction(memberDb, async (tx) => {
+      tx.delete(doc(memberDb, 'trips', tripId, 'transfers', 'tx-3'));
+      tx.set(guardRef, { version: 7, transferId: 'tx-3', operation: 'delete' });
+    }));
   });
 });

@@ -1,6 +1,9 @@
 import { expensePayments, validateExpensePayerState } from '../utils/payments.js';
 import { db, serverTimestamp } from '../firebase.js';
-import { collection, doc, getDocs, getDocsFromServer, getDoc, addDoc, updateDoc, deleteDoc, query, where } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { collection, doc, getDocs, getDocsFromServer, getDoc, getDocFromServer, addDoc, updateDoc, deleteDoc, query, where, runTransaction } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { resolvePermissions, clearPermissionsCache } from '../utils/permissions.js';
+import { expenseUnlockId } from '../utils/paidExpenseGuard.js';
+import { fetchPaidUnlock, paidLockRef, paidUnlockRef } from '../settlement/paidUnlocks.js';
 import { toThbMinor, calculateNetTotal, getCurrencyDecimals, toMinor } from '../utils/currency.js';
 import { validateAllocations } from '../utils/split.js';
 import { normalizeCategory } from '../utils/categories.js';
@@ -70,10 +73,66 @@ export async function isExpenseMarkedPaid(tripId, expenseId) {
   return snap.docs.some(d => Array.isArray(d.data().expenseIds) && d.data().expenseIds.includes(expenseId));
 }
 
-async function assertExpenseMutationAllowed(tripId, expenseId, allowPaidOverride) {
-  if (!allowPaidOverride && await isExpenseMarkedPaid(tripId, expenseId)) {
-    throw new Error('รายการนี้บันทึกว่าจ่ายแล้ว ต้องยืนยันคำเตือนสองครั้งก่อนแก้ไขหรือลบ / This item is marked paid; confirm the two warnings before editing or deleting');
+/** The message every locked paid-expense mutation fails with. */
+export function paidExpenseLockedMessage(action = 'edit') {
+  const th = action === 'delete' ? 'ลบ' : 'แก้ไข';
+  const en = action === 'delete' ? 'delete' : 'edit';
+  return `รายการนี้บันทึกว่าจ่ายแล้วและถูกล็อค — ${th}ได้ต่อเมื่อผู้ดูแลทริปกดอนุมัติคำขอก่อนเท่านั้น / This item is marked paid and locked; a trip admin must approve the request before it can be ${en}ed`;
+}
+
+async function callerIsTripAdmin(tripId, userId) {
+  if (!userId) return false;
+  try {
+    // Security decision: never trust the 60 s permission cache here.
+    clearPermissionsCache(tripId);
+    let trip = null;
+    try {
+      const snap = await getDocsFromServer(doc(db, `trips/${tripId}`)).catch(() => null);
+      // getDocsFromServer on a doc path is not a thing — fall back to getDoc below.
+      void snap;
+    } catch { /* ignore */ }
+    try {
+      const { getDocFromServer } = await import('https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js');
+      const snap = await getDocFromServer(doc(db, `trips/${tripId}`));
+      if (snap.exists()) trip = snap.data();
+    } catch { /* member-role resolution below still works without the trip doc */ }
+    const perms = await resolvePermissions(tripId, trip, userId);
+    return Boolean(perms?.isAdmin);
+  } catch {
+    return false;
   }
+}
+
+/**
+ * A bill share recorded as paid is locked. The mutation is allowed only when:
+ *   - the expense is not paid at all, or
+ *   - `paidUnlockId` names an admin-approved unlock for exactly this
+ *     expense + action, spent by its requester (or by a trip admin), or
+ *   - the legacy admin override is set **and** the caller really is a trip
+ *     admin on the server (the boolean alone is never trusted — the UI's
+ *     admin flow now always supplies an unlock id, so this is a backstop).
+ * Always checks the server. Returns { paid, isAdmin } for the caller.
+ */
+async function assertExpenseMutationAllowed(tripId, expenseId, { action = 'edit', userId = null, allowPaidOverride = false, paidUnlockId = null } = {}) {
+  if (!expenseId) return { paid: false, isAdmin: false };
+  const paid = await isExpenseMarkedPaid(tripId, expenseId);
+  if (!paid) return { paid: false, isAdmin: false };
+  if (paidUnlockId) {
+    const unlock = await fetchPaidUnlock(tripId, paidUnlockId).catch(() => null);
+    const validShape = unlock
+      && unlock.status === 'approved'
+      && unlock.kind === 'expense'
+      && unlock.action === action
+      && unlock.expenseId === expenseId
+      && paidUnlockId === expenseUnlockId(expenseId, action);
+    if (validShape && unlock.requestedBy === userId) return { paid: true, isAdmin: false };
+    if (validShape && await callerIsTripAdmin(tripId, userId)) return { paid: true, isAdmin: true };
+    throw new Error(paidExpenseLockedMessage(action));
+  }
+  if (allowPaidOverride && await callerIsTripAdmin(tripId, userId)) {
+    return { paid: true, isAdmin: true };
+  }
+  throw new Error(paidExpenseLockedMessage(action));
 }
 
 function buildPayload(data) {
@@ -181,8 +240,8 @@ export async function addExpense(tripId, data, userId, by = null) {
   return ref.id;
 }
 
-export async function updateExpense(tripId, expenseId, updates, userId, by = null, { allowPaidOverride = false } = {}) {
-  await assertExpenseMutationAllowed(tripId, expenseId, allowPaidOverride);
+export async function updateExpense(tripId, expenseId, updates, userId, by = null, { allowPaidOverride = false, paidUnlockId = null } = {}) {
+  const gate = await assertExpenseMutationAllowed(tripId, expenseId, { action: 'edit', userId, allowPaidOverride, paidUnlockId });
   const ref = doc(db, `trips/${tripId}/expenses`, expenseId);
   const snap = await getDoc(ref);
   if (!snap.exists()) throw new Error('ไม่พบรายการนี้');
@@ -278,8 +337,8 @@ export async function voidExpense(tripId, expenseId, userId) {
  * forbid it, falls back to voiding so the UI always succeeds.
  * @returns {'deleted'|'voided'}
  */
-export async function deleteExpense(tripId, expenseId, userId, { allowPaidOverride = false } = {}) {
-  await assertExpenseMutationAllowed(tripId, expenseId, allowPaidOverride);
+export async function deleteExpense(tripId, expenseId, userId, { allowPaidOverride = false, paidUnlockId = null } = {}) {
+  const gate = await assertExpenseMutationAllowed(tripId, expenseId, { action: 'delete', userId, allowPaidOverride, paidUnlockId });
   await releaseBookingLink(tripId, expenseId);
   const ref = doc(db, `trips/${tripId}/expenses`, expenseId);
   // Best-effort cleanup of line items
@@ -287,13 +346,42 @@ export async function deleteExpense(tripId, expenseId, userId, { allowPaidOverri
     const lines = await getDocs(collection(db, `trips/${tripId}/expenses/${expenseId}/lineItems`));
     for (const l of lines.docs) { try { await deleteDoc(l.ref); } catch {} }
   } catch {}
+  if (gate.paid) {
+    // Locked paid expense: the delete, the unlock consumption and the lock
+    // removal commit together — or not at all. No void fallback (voiding
+    // would just be another locked edit), and no delete without an approval.
+    if (!paidUnlockId) throw new Error(paidExpenseLockedMessage('delete'));
+    const unlockRef = paidUnlockRef(tripId, paidUnlockId);
+    const lockRef = paidLockRef(tripId, expenseId);
+    try {
+      await runTransaction(db, async (tx) => {
+        const [unlockSnap, expenseSnap] = await Promise.all([tx.get(unlockRef), tx.get(ref)]);
+        const u = unlockSnap.exists() ? unlockSnap.data() : null;
+        if (!u || u.status !== 'approved' || u.kind !== 'expense' || u.action !== 'delete' || u.expenseId !== expenseId) {
+          throw new Error(paidExpenseLockedMessage('delete'));
+        }
+        if (!expenseSnap.exists()) throw new Error('ไม่พบรายการนี้');
+        tx.delete(ref);
+        tx.update(unlockRef, {
+          status: 'consumed', consumedBy: userId || null,
+          consumedAt: serverTimestamp(), updatedAt: serverTimestamp()
+        });
+        tx.delete(lockRef);
+      });
+    } catch (err) {
+      if (err?.code === 'permission-denied') throw new Error(paidExpenseLockedMessage('delete'));
+      throw err;
+    }
+    invalidateExpenses(tripId);
+    return 'deleted';
+  }
   try {
     await deleteDoc(ref);
     invalidateExpenses(tripId);
     return 'deleted';
   } catch (e) {
     console.warn('[Expenses] hard delete blocked, voiding instead:', e?.code || e?.message);
-    await voidExpense(tripId, expenseId, userId);
+    await voidExpense(tripId, expenseId, userId, { allowPaidOverride, paidUnlockId });
     return 'voided';
   }
 }

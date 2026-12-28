@@ -877,10 +877,29 @@ export async function deleteTrip(tripId, { onProgress } = {}) {
 
   // Guarded transfer records must be removed before membership is cleaned up.
   // Best-effort like the other sub-collections: a failed cleanup must not block
-  // deleting the trip itself.
+  // deleting the trip itself. Undoing a paid record needs an admin-approved
+  // unlock; deleting the trip is itself an admin action, so each undo is
+  // silently self-approved (request + approve + consume) before it runs.
   try {
     const transfers = await getDocs(collection(db, `trips/${tripId}/transfers`));
-    for (const transfer of transfers.docs) await deleteTransfer(tripId, transfer.id);
+    const uid = auth?.currentUser?.uid || null;
+    const byName = auth?.currentUser?.displayName || auth?.currentUser?.email || '';
+    for (const transfer of transfers.docs) {
+      try {
+        if (uid) {
+          await requestPaidUnlock(tripId, {
+            kind: 'transfer', action: 'undo', transferId: transfer.id,
+            title: '', amountMinor: transfer.data().amountMinor || 0,
+            requestedBy: uid, requestedByName: byName
+          }).catch(() => {});
+          await approvePaidUnlock(tripId, transferUnlockId(transfer.id), { uid, name: byName }).catch(() => {});
+        }
+        await deleteTransfer(tripId, transfer.id, { userId: uid, isAdmin: true });
+      } catch (e) {
+        console.warn('[Trips] guarded transfer cleanup failed:', transfer.id, e?.code || e?.message);
+        throw e;
+      }
+    }
   } catch (e) {
     console.warn('[Trips] transfer cleanup failed:', e?.code || e?.message);
     warnings.push('transfers');
@@ -918,6 +937,21 @@ export async function deleteTrip(tripId, { onProgress } = {}) {
   try {
     const finalBatch = writeBatch(db);
     finalBatch.delete(doc(db, `trips/${tripId}/settlements/_transferGuard`));
+    // Paid-record locks/unlocks only go away together with the trip itself
+    // (the rules check `!existsAfter(trip)`), so they ride in this batch
+    // instead of the per-subcollection loop above.
+    try {
+      const extraRefs = [];
+      for (const sub of ['paidUnlocks', 'paidLocks']) {
+        const snap = await getDocs(query(collection(db, `trips/${tripId}/${sub}`), limit(200)));
+        snap.docs.forEach(d => extraRefs.push(d.ref));
+      }
+      if (extraRefs.length + 3 <= 480) extraRefs.forEach(r => finalBatch.delete(r));
+      else warnings.push('paidUnlocks');
+    } catch (e) {
+      console.warn('[Trips] paid lock cleanup lookup failed:', e?.code || e?.message);
+      warnings.push('paidUnlocks');
+    }
     if (publicInviteCode) {
       try {
         const preview = await getDoc(doc(db, 'publicTripInvites', publicInviteCode));

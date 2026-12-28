@@ -1,7 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  calculateSettlement, groupOpenDebtsByPayer, planTransfer
+  calculateSettlement, groupOpenDebtsByPayer, planTransfer, buildSettlementStatements,
+  recipientHeadlineKind, openGrossMinorOfGroup,
+  transferApprovalOf, effectiveTransfers, pendingTransfersOf,
+  pendingBillMinorByExpense, pendingPlainMinorByPair, pendingMinorByPair
 } from '../../src/js/utils/settlement.js';
 
 // Regression suite for the screenshots reported on 2026-12-26:
@@ -368,4 +371,140 @@ export function testChangedSettlementAssetsStayCacheBusted() {
   const ver = (src) => (src.match(/utils\/settlement\.js\?v=([\w-]+)/) || [])[1];
   assert(ver(app), 'app.js must import utils/settlement.js with a ?v= cache buster');
   eq(ver(transfers), ver(app), 'transfers.js must use the same settlement.js cache buster (one module instance)');
+}
+
+
+// Regression suite for the 2026-12-28 screenshots: (1) Anuwat's row for
+// Thanutchaya showed "สุทธิ 0" + an open ฿115.00 bill that was not in the group
+// total — the pair had already been paid as a plain netted transfer, so the
+// total was right but the label hid it. (2) Fully-settled groups still showed
+// "ยังมีบิลค้างให้เลือกจ่าย" under their names. The headline decision now lives in
+// recipientHeadlineKind (utils) and follows the signed pair position; totals
+// and transactions are unchanged in every scenario below.
+export function testHeadlineKindUsesSignedPositionForPlainPaidFlipAndOffset() {
+  const members = membersOf('anu', 'than');
+  const plain = (id, from, to, amountMinor) => ({ id, fromId: from, toId: to, amountMinor, expenseIds: [], expenseItems: [] });
+  const row = (expenses, transfers, from, to) => {
+    const { ledger, transactions } = calculateSettlement(expenses, members, transfers);
+    return rowOf(groupOpenDebtsByPayer(ledger, transactions), from, to);
+  };
+  const billA = bill('lic-a', 'fee', 'than', 'anu', 11500);   // anu owes than 11500
+  const billB = bill('lic-b', 'fee2', 'anu', 'than', 11500);  // than owes anu 11500
+
+  // Already paid as a plain netted transfer: nettedPaid (not owed, not in total).
+  let r = row([billA], [plain('t1', 'anu', 'than', 11500)], 'anu', 'than');
+  eq(r.grossMinor, 11500, 'plain-paid gross still open at bill level');
+  eq(r.netMinor, 0, 'plain-paid net is zero');
+  eq(recipientHeadlineKind(r), 'nettedPaid', 'plain-paid row kind');
+
+  // True offset: open bills in both directions cancel.
+  r = row([billA, billB], [], 'anu', 'than');
+  eq(r.reverseGrossMinor, 11500, 'offset reverse gross');
+  eq(recipientHeadlineKind(r), 'zero', 'offset row kind');
+
+  // Plain overpayment flips the pair while the gross bill is still open:
+  // signed position is negative — never label it net zero.
+  r = row([billA], [plain('t1', 'anu', 'than', 23000)], 'anu', 'than');
+  eq(r.signedNetMinor, -11500, 'flipped signed net');
+  eq(recipientHeadlineKind(r), 'reverse', 'flipped-with-gross-open row kind');
+
+  // Settled bill-by-bill: all paid.
+  r = row([billA], [itemTransfer('t1', 'anu', 'than', 11500, 'lic-a')], 'anu', 'than');
+  eq(recipientHeadlineKind(r), 'allPaid', 'item-paid row kind');
+
+  // Untouched open bill: plain net amount.
+  r = row([billA], [], 'anu', 'than');
+  eq(recipientHeadlineKind(r), 'net', 'open bill row kind');
+}
+
+export function testGroupOpenGrossDrivesTheNetsToZeroNote() {
+  const members = membersOf('anu', 'than');
+  const groupOf = (expenses, transfers, from) => {
+    const { ledger, transactions } = calculateSettlement(expenses, members, transfers);
+    return groupOpenDebtsByPayer(ledger, transactions).find(g => g.from === from);
+  };
+  const billA = bill('lic-a', 'fee', 'than', 'anu', 11500);
+  const billB = bill('lic-b', 'fee2', 'anu', 'than', 11500);
+
+  // Screenshot 2 shape: every bill settled → no open gross → no
+  // "ยังมีบิลค้างให้เลือกจ่าย" note under the payer name.
+  const paidGroup = groupOf([billA], [itemTransfer('t1', 'anu', 'than', 11500, 'lic-a')], 'anu');
+  eq(openGrossMinorOfGroup(paidGroup), 0, 'settled group has no open gross');
+
+  // Offset pair: gross bills remain pickable, so the note is correct there.
+  const offsetGroup = groupOf([billA, billB], [], 'anu');
+  eq(openGrossMinorOfGroup(offsetGroup), 11500, 'offset group gross-open total');
+
+  eq(openGrossMinorOfGroup(null), 0, 'null group is safe');
+  eq(openGrossMinorOfGroup({}), 0, 'empty group is safe');
+  eq(recipientHeadlineKind(), 'zero', 'missing row falls back to zero kind');
+  eq(recipientHeadlineKind({ netMinor: 500, signedNetMinor: 500 }), 'net', 'signed-only row');
+}
+
+
+// Payment-approval gate (settlement-page security): a non-admin member's
+// recorded payment stays `pending` — invisible to every balance — until a
+// trip admin approves it. Legacy records without the field count as approved.
+export function testTransferApprovalDefaultsAndFiltering() {
+  eq(transferApprovalOf(null), 'approved', 'missing transfer is legacy-approved');
+  eq(transferApprovalOf({}), 'approved', 'legacy doc without the field is approved');
+  eq(transferApprovalOf({ approvalStatus: 'pending' }), 'pending', 'pending passthrough');
+  eq(transferApprovalOf({ approvalStatus: 'rejected' }), 'rejected', 'rejected passthrough');
+  eq(transferApprovalOf({ approvalStatus: 'weird' }), 'approved', 'unexpected value falls back to approved');
+  const list = [
+    { id: 'a' },
+    { id: 'b', approvalStatus: 'approved' },
+    { id: 'c', approvalStatus: 'pending' },
+    { id: 'd', approvalStatus: 'rejected' }
+  ];
+  eq(effectiveTransfers(list).map(t => t.id).join(','), 'a,b', 'effective keeps approved + legacy only');
+  eq(pendingTransfersOf(list).map(t => t.id).join(','), 'c', 'pending list');
+  eq(effectiveTransfers(null).length, 0, 'null transfers safe');
+  eq(pendingBillMinorByExpense(null).size, 0, 'null pending map safe');
+}
+
+export function testPendingPaymentsDoNotMoveBalances() {
+  const members = membersOf('anu', 'than');
+  const billA = bill('lic-a', 'fee', 'than', 'anu', 11500);   // anu owes than 11500
+  const pendingPlain = { id: 'tp', fromId: 'anu', toId: 'than', amountMinor: 11500, approvalStatus: 'pending', expenseIds: [], expenseItems: [] };
+  const pendingItem = { id: 'ti', fromId: 'anu', toId: 'than', amountMinor: 11500, approvalStatus: 'pending', expenseIds: ['lic-a'], expenseItems: [{ expenseId: 'lic-a', amountMinor: 11500 }] };
+  const approvedPlain = { id: 'ta', fromId: 'anu', toId: 'than', amountMinor: 11500, expenseIds: [], expenseItems: [] };
+  const rejectedPlain = { ...pendingPlain, id: 'tr', approvalStatus: 'rejected' };
+
+  // Plain pending: the debt is still suggested in full — not paid yet.
+  let out = calculateSettlement([billA], members, [pendingPlain]);
+  eq(out.transactions.length, 1, 'pending plain still owes');
+  eq(out.transactions[0].amountMinor, 11500, 'pending plain owes the full amount');
+  // The same record as legacy-approved settles it.
+  out = calculateSettlement([billA], members, [approvedPlain]);
+  eq(out.transactions.length, 0, 'approved (legacy) settles the pair');
+  // Item-attributed pending: bill still gross-open, nothing settled.
+  out = calculateSettlement([billA], members, [pendingItem]);
+  const groups = groupOpenDebtsByPayer(out.ledger, out.transactions);
+  eq(rowOf(groups, 'anu', 'than').grossMinor, 11500, 'pending-attributed bill still gross-open');
+  eq(rowOf(groups, 'anu', 'than').paidMinor, 0, 'pending attribution is not paidMinor');
+  // Rejected behaves exactly like nothing was recorded.
+  out = calculateSettlement([billA], members, [rejectedPlain]);
+  eq(out.transactions[0]?.amountMinor, 11500, 'rejected ignored like pending');
+
+  // Receipts: settledMinor ignores pending, counts approved.
+  const stPending = buildSettlementStatements([billA], members, { transfers: [pendingPlain] });
+  eq(stPending.find(r => r.memberId === 'anu').settledMinor, 0, 'statement settledMinor excludes pending');
+  const stApproved = buildSettlementStatements([billA], members, { transfers: [approvedPlain] });
+  eq(stApproved.find(r => r.memberId === 'anu').settledMinor, 11500, 'statement settledMinor includes approved');
+
+  // Planning ignores pending: the full remainder is still plannable while a
+  // payment awaits review, and its bill stays selectable.
+  const plan = planTransfer({ expenses: [billA], transfers: [pendingPlain], fromId: 'anu', toId: 'than', amountMinor: 11500, expenseIds: [] });
+  eq(plan.remainingMinor, 11500, 'plan ignores pending plain payment');
+  const plan2 = planTransfer({ expenses: [billA], transfers: [pendingItem], fromId: 'anu', toId: 'than', amountMinor: 11500, expenseIds: ['lic-a'] });
+  eq(plan2.expenseItems[0].amountMinor, 11500, 'plan ignores pending attribution');
+
+  // The maps behind the orange "รอแอดมินตรวจสอบ" bill rows.
+  const byBill = pendingBillMinorByExpense([pendingItem, pendingPlain]);
+  eq(byBill.get(JSON.stringify(['lic-a', 'anu', 'than'])), 11500, 'pending bill map hit');
+  eq(byBill.get(JSON.stringify(['lic-a', 'than', 'anu'])), undefined, 'pending bill map is directional');
+  eq(pendingPlainMinorByPair([pendingItem, pendingPlain]).get(JSON.stringify(['anu', 'than'])), 11500, 'plain pair map');
+  eq(pendingMinorByPair([pendingItem, pendingPlain]).get(JSON.stringify(['anu', 'than'])), 23000, 'pair total sums both kinds');
+  eq(pendingMinorByPair([approvedPlain]).size, 0, 'approved excluded from pending maps');
 }

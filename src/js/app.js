@@ -42,16 +42,16 @@ import {
   fetchExpenses, fetchAllExpenses, addExpense, updateExpense, deleteExpense,
   voidExpense, getExpense, isExpenseMarkedPaid, exportExpensesToJson, sumExpenses
 } from './expenses/index.js';
-import { fetchSettlementData, recordTransfer, deleteTransfer } from './settlement/index.js';
+import { fetchSettlementData, recordTransfer, deleteTransfer, reviewTransfer, fetchPaidUnlock, listPaidUnlocks, requestPaidUnlock, approvePaidUnlock, rejectPaidUnlock, revokePaidUnlock, consumePaidUnlock } from './settlement/index.js';
 
 import { listMembers, createMember, updateMember, deleteMember, countMemberReferences, mapFunctionError, MEMBER_ROLES, hydrateMemberPhotos, reactivateLegacyRevoked } from './members/index.js';
 import { dayjs, formatDate, formatTime, formatDuration, getTripDays, determineUpNextDay, parseDurationInput, thaiDate, thaiDateRange } from './utils/date.js';
 import { expensesInThb, convertCurrency, formatCurrency, formatCurrencyHtml, formatAmount, parseCurrencyInput, moneyHtml, thbPlusLabelHtml, origTextChipHtml, getCurrencyDecimals, toMinor, fromMinor, calculateNetTotal, toThbMinor, resolveTripThbRate, rememberThbRate, distributeBudgetEqually, tripCurrencyList } from './utils/currency.js';
-import { calculateSettlement, buildSettlementStatements, transactionSources, cardSummary, pendingPayerExpenses, groupTransfersByPayer, groupOpenDebtsByPayer, pairBillItems, selectableBillItems } from './utils/settlement.js?v=2';
+import { calculateSettlement, buildSettlementStatements, transactionSources, cardSummary, pendingPayerExpenses, groupTransfersByPayer, groupOpenDebtsByPayer, pairBillItems, selectableBillItems, recipientHeadlineKind, openGrossMinorOfGroup, transferApprovalOf, pendingBillMinorByExpense, pendingPlainMinorByPair, pendingMinorByPair } from './utils/settlement.js?v=4';
 import { debtMapColor, debtMapCanvas, debtMapNodeAngles, debtMapOrderNodes, debtMapEdgeGeometry, layoutDebtMapAmounts, completeDebtMapAmounts, debtMapEdgeRuns } from './utils/debtMap.js';
 import { splitCustom, splitEqual, participantsOf, averagePerPerson, scaleToTotal } from './utils/split.js';
 import { escapeHtml, sanitizeUrl } from './utils/sanitize.js';
-import { paidMutationCopy } from './utils/paidExpenseGuard.js';
+import { paidMutationCopy, paidUnlockCopy, expenseUnlockId, transferUnlockId, paidUnlockIdFor, canUsePaidUnlock, paidUnlockStatusLabel, paidActionLabel } from './utils/paidExpenseGuard.js';
 import { APP_VERSION, APP_VERSION_LABEL, APP_UPDATED_ISO, APP_NAME, APP_AUTHOR, APP_NAME_BY, appUpdatedLabel, appUpdatedShort, copyrightNote } from './utils/buildInfo.js';
 import { BRAND, BRAND_PRIMARY, brandPalette, brandPrimary, memberColors as themeMemberColors, dayHues as themeDayHues, memberColorAt, categoryColorChoices } from './utils/brand.js';
 import {
@@ -83,7 +83,7 @@ import {
 } from './utils/notifications.js';
 import {
   readNotifyPrefs, writeNotifyPrefs, subscribeNotifications, listNotifications, markRead, markAllRead,
-  deleteNotification, ensureDailySummary, sendTestNotification, notifyTransferRecorded, pruneNotifications,
+  deleteNotification, ensureDailySummary, sendTestNotification, notifyTransferRecorded, notifyTransferPending, notifyTransferReviewed, notifyPaidUnlockRequested, notifyPaidUnlockDecided, pruneNotifications,
   loadTripNotifySettings, saveTripNotifySettings, saveServerPrefs, onNotifyHealth
 } from './notifications/index.js';
 import {
@@ -7546,26 +7546,258 @@ function openExpenseReadOnlySheet({ expense, tripId, trip = null, members = [], 
   return sheet;
 }
 
-/** Paid expenses require two explicit confirmations; the second uses the danger-red treatment. */
+/**
+ * Record the admin side of a paid-item unlock: an admin acting on a locked
+ * item either approves a member's pending request for it, reuses their own
+ * still-open approval, or files + approves their own request. Either way the
+ * approval is a real document (the rules gate the mutation on it) and the
+ * activity log keeps the trail. Returns the unlock id to spend.
+ */
+async function recordAdminPaidApproval(tripId, descriptor, me, lang) {
+  const unlockId = paidUnlockIdFor(descriptor);
+  const existing = await fetchPaidUnlock(tripId, unlockId).catch(() => null);
+  if (existing?.status === 'approved') return unlockId;
+  if (existing?.status === 'pending') {
+    await approvePaidUnlock(tripId, unlockId, { uid: me.uid, name: me.displayName });
+  } else {
+    await requestPaidUnlock(tripId, { ...descriptor, requestedBy: me.uid, requestedByName: me.displayName });
+    await approvePaidUnlock(tripId, unlockId, { uid: me.uid, name: me.displayName });
+    logActivity(tripId, {
+      type: 'paidUnlock.request', targetId: descriptor.expenseId || descriptor.transferId || unlockId,
+      title: descriptor.title || '', detail: lang === 'th' ? 'ผู้ดูแลดำเนินการเอง' : 'Admin acting directly', user: me
+    }).catch(() => {});
+  }
+  logActivity(tripId, {
+    type: 'paidUnlock.approve', targetId: descriptor.expenseId || descriptor.transferId || unlockId,
+    title: descriptor.title || '', detail: '', user: me
+  }).catch(() => {});
+  return unlockId;
+}
+
+/**
+ * Shared member-side of the paid lock: returns an approved unlock to spend,
+ * or stops the action — either because a request is already pending, or by
+ * filing a new one (with an optional reason) for an admin to decide.
+ * `descriptor` is the requestPaidUnlock target (kind/action/expenseId|transferId/title/amountMinor/currency).
+ */
+async function memberPaidUnlockGate(tripId, descriptor, unlockId, me, lang) {
+  const th = (a, b) => (lang === 'th' ? a : b);
+  const copy = paidUnlockCopy(descriptor.action, lang);
+  let existing = null;
+  try { existing = await fetchPaidUnlock(tripId, unlockId); }
+  catch (err) {
+    toast.error(err?.message || th('ตรวจสอบสถานะคำขออนุมัติไม่ได้', 'Could not check the approval request'));
+    return { confirmed: false, paid: true, unlockId: null };
+  }
+  if (existing?.status === 'approved' && canUsePaidUnlock(existing, { uid: me.uid, isAdmin: false })) {
+    const go = await confirmAction({
+      title: copy.approvedTitle, message: copy.approvedMessage,
+      detail: existing.title || '', confirmText: copy.approvedConfirm, icon: 'shield-check'
+    });
+    return { confirmed: Boolean(go), paid: true, unlockId: go ? unlockId : null };
+  }
+  if (existing?.status === 'pending') {
+    await confirmAction({
+      title: copy.pendingTitle, message: copy.pendingMessage,
+      detail: existing.requestedByName ? `${th('ผู้ขอ', 'Requested by')} ${existing.requestedByName}` : '',
+      confirmText: copy.gotIt, icon: 'hourglass'
+    });
+    return { confirmed: false, paid: true, unlockId: null, pending: true };
+  }
+  if (existing?.status === 'approved') {
+    // Approved — but for another member. Approvals are single-person: this
+    // member needs their own request (the slot frees up once it is spent,
+    // revoked, or the admin closes it from the panel).
+    await confirmAction({
+      title: copy.approvedTitle,
+      message: th('สิทธิ์อนุมัติปัจจุบันเป็นของสมาชิกอีกคน การแก้ไข/ลบ/ย้อนรายการนี้ต้องใช้คำขอของตัวเองเท่านั้น', 'The current approval belongs to another member; this change needs your own approved request.'),
+      detail: existing.requestedByName ? `${th('ผู้ขอ', 'Requested by')} ${existing.requestedByName}` : '',
+      confirmText: copy.gotIt, icon: 'shield-check'
+    });
+    return { confirmed: false, paid: true, unlockId: null };
+  }
+  const reason = await promptAction({
+    title: copy.requestTitle, label: copy.requestLabel, placeholder: copy.requestPlaceholder,
+    multiline: true, confirmText: copy.requestConfirm, icon: 'shield-alert'
+  });
+  if (reason === null) return { confirmed: false, paid: true, unlockId: null };
+  try {
+    await requestPaidUnlock(tripId, { ...descriptor, reason, requestedBy: me.uid, requestedByName: me.displayName });
+    logActivity(tripId, {
+      type: 'paidUnlock.request', targetId: descriptor.expenseId || descriptor.transferId || unlockId,
+      title: descriptor.title || '', detail: String(reason || '').trim().slice(0, 80), user: me
+    }).catch(() => {});
+    notifyPaidUnlockRequested(tripId, {
+      unlock: { ...descriptor, title: descriptor.title || '' },
+      author: { id: me.uid, name: me.displayName }, lang
+    }).catch(() => {});
+    toast.info(`${copy.requestSent}${existing?.status === 'rejected' ? th(' (คำขอก่อนถูกปฏิเสธ — ส่งใหม่แล้ว)', ' (previous request was declined — sent again)') : ''}`);
+  } catch (err) {
+    toast.error(err?.message || th('ส่งคำขออนุมัติไม่สำเร็จ', 'Could not send the approval request'));
+  }
+  return { confirmed: false, paid: true, unlockId: null, requested: true };
+}
+
+/**
+ * Paid expenses are locked: editing/deleting one needs an admin approval.
+ * Admins self-approve behind the two severe confirmations; members either
+ * spend an approval an admin already granted or file a request. Returns
+ * { confirmed, paid, unlockId } — `unlockId` is what the mutation spends.
+ */
 async function confirmPaidExpenseMutation(tripId, expense, action, lang = getLang()) {
   let paid;
   try { paid = await isExpenseMarkedPaid(tripId, expense?.id); }
   catch (err) {
     toast.error(err?.message || (lang === 'th' ? 'ตรวจสอบสถานะการชำระไม่ได้' : 'Could not verify payment status'));
-    return { confirmed: false, paid: false };
+    return { confirmed: false, paid: false, unlockId: null };
   }
-  if (!paid) return { confirmed: true, paid: false };
-  const copy = paidMutationCopy(action, lang);
-  const first = await confirmAction({
-    title: copy.firstTitle, message: copy.firstMessage,
-    confirmText: copy.firstConfirm, danger: true, icon: 'badge-alert'
-  });
-  if (!first) return { confirmed: false, paid: true };
-  const final = await confirmAction({
-    title: copy.finalTitle, message: copy.finalMessage, detail: copy.finalDetail,
-    confirmText: copy.finalConfirm, danger: true, icon: 'triangle-alert'
-  });
-  return { confirmed: Boolean(final), paid: true };
+  if (!paid) return { confirmed: true, paid: false, unlockId: null };
+  const th = (a, b) => (lang === 'th' ? a : b);
+  const me = actor();
+  const descriptor = {
+    kind: 'expense', action, expenseId: expense.id,
+    title: expense.title || '', amountMinor: expense.netTotalMinor || 0, currency: expense.currency || 'THB'
+  };
+  const unlockId = expenseUnlockId(expense.id, action);
+  const perms = await resolvePermsCached(tripId, currentTrip).catch(() => null);
+  if (perms?.isAdmin) {
+    const copy = paidMutationCopy(action, lang);
+    const first = await confirmAction({
+      title: copy.firstTitle, message: copy.firstMessage,
+      confirmText: copy.firstConfirm, danger: true, icon: 'badge-alert'
+    });
+    if (!first) return { confirmed: false, paid: true, unlockId: null };
+    const final = await confirmAction({
+      title: copy.finalTitle, message: copy.finalMessage, detail: copy.finalDetail,
+      confirmText: copy.finalConfirm, danger: true, icon: 'triangle-alert'
+    });
+    if (!final) return { confirmed: false, paid: true, unlockId: null };
+    try {
+      const id = await recordAdminPaidApproval(tripId, descriptor, me, lang);
+      return { confirmed: true, paid: true, unlockId: id, isAdmin: true };
+    } catch (err) {
+      toast.error(err?.message || th('บันทึกการอนุมัติของผู้ดูแลไม่สำเร็จ', 'Could not record the admin approval'));
+      return { confirmed: false, paid: true, unlockId: null };
+    }
+  }
+  return memberPaidUnlockGate(tripId, descriptor, unlockId, me, lang);
+}
+
+/** Same lock for undoing a recorded paid transfer on the settlement page. */
+async function confirmPaidTransferUndo(tripId, transfer, lang = getLang(), snapshot = {}) {
+  const th = (a, b) => (lang === 'th' ? a : b);
+  const me = actor();
+  const descriptor = {
+    kind: 'transfer', action: 'undo', transferId: transfer.id,
+    title: snapshot.title || '', amountMinor: transfer.amountMinor || 0, currency: 'THB'
+  };
+  const unlockId = transferUnlockId(transfer.id);
+  const perms = await resolvePermsCached(tripId, currentTrip).catch(() => null);
+  if (perms?.isAdmin) {
+    const copy = paidMutationCopy('undo', lang);
+    const first = await confirmAction({
+      title: copy.firstTitle, message: copy.firstMessage,
+      confirmText: copy.firstConfirm, danger: true, icon: 'badge-alert'
+    });
+    if (!first) return { confirmed: false, unlockId: null };
+    const final = await confirmAction({
+      title: copy.finalTitle, message: copy.finalMessage, detail: copy.finalDetail,
+      confirmText: copy.finalConfirm, danger: true, icon: 'triangle-alert'
+    });
+    if (!final) return { confirmed: false, unlockId: null };
+    try {
+      const id = await recordAdminPaidApproval(tripId, descriptor, me, lang);
+      return { confirmed: true, unlockId: id, isAdmin: true };
+    } catch (err) {
+      toast.error(err?.message || th('บันทึกการอนุมัติของผู้ดูแลไม่สำเร็จ', 'Could not record the admin approval'));
+      return { confirmed: false, unlockId: null };
+    }
+  }
+  return memberPaidUnlockGate(tripId, descriptor, unlockId, me, lang);
+}
+
+/**
+ * The admin decision panel shared by the settlement and expenses pages:
+ * pending requests get approve/reject, approved-but-unused get a close
+ * button; members only ever see their own open requests.
+ */
+function paidUnlockPanelHtml(requests, { isAdmin = false, uid = null, lang = getLang() } = {}) {
+  const th = (a, b) => (lang === 'th' ? a : b);
+  const visible = (requests || []).filter(r => ['pending', 'approved'].includes(r.status) && (isAdmin || r.requestedBy === uid));
+  if (!visible.length) return '';
+  const chip = (r) => r.status === 'approved'
+    ? `<span class="badge badge-completed text-xs">${icon('shield-check', 'w-3.5 h-3.5')} ${paidUnlockStatusLabel(r.status, lang)}</span>`
+    : `<span class="badge badge-planned text-xs">${icon('hourglass', 'w-3.5 h-3.5')} ${paidUnlockStatusLabel(r.status, lang)}</span>`;
+  const actions = (r) => {
+    if (isAdmin && r.status === 'pending') {
+      return `<span class="flex gap-2 flex-shrink-0">
+        <button type="button" class="btn btn-primary btn-sm" data-unlock-approve="${escapeHtml(r.id)}">${icon('check', 'w-4 h-4')} ${th('อนุมัติ', 'Approve')}</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-unlock-reject="${escapeHtml(r.id)}">${th('ปฏิเสธ', 'Decline')}</button>
+      </span>`;
+    }
+    if (isAdmin && r.status === 'approved') {
+      return `<button type="button" class="btn btn-ghost btn-sm flex-shrink-0" data-unlock-revoke="${escapeHtml(r.id)}">${icon('lock', 'w-4 h-4')} ${th('ปิดสิทธิ์', 'Close approval')}</button>`;
+    }
+    if (r.status === 'approved') {
+      return `<span class="text-xs text-[var(--text-secondary)] flex-shrink-0">${th('ใช้สิทธิ์ได้ที่รายการนั้น', 'Spend it on that item')}</span>`;
+    }
+    return '';
+  };
+  return `<div class="card p-4 paid-unlock-panel no-export" role="region" aria-label="${escapeHtml(th('คำขออนุมัติรายการที่จ่ายแล้ว', 'Paid-item approval requests'))}">
+    <h4 class="font-semibold text-sm flex items-center gap-2 mb-1">${icon('shield-alert', 'w-4 h-4')} ${th('คำขออนุมัติรายการที่จ่ายแล้ว', 'Paid-item approval requests')}
+      <span class="badge badge-planned text-xs">${visible.length}</span></h4>
+    <p class="text-xs text-[var(--text-secondary)] mb-3">${isAdmin
+      ? th('รายการที่จ่ายแล้วถูกล็อคไว้ — อนุมัติแล้วผู้ขอจะแก้ไข/ลบ/ย้อนรายการนั้นได้ทันที (ครั้งเดียว)', 'Paid items are locked — after approval the requester can change that item right away (single use)')
+      : th('คำขอของคุณที่ยังเปิดอยู่ — รายการจะถูกล็อคจนกว่าแอดมินจะอนุมัติ', 'Your open requests — items stay locked until an admin approves')}</p>
+    <div class="space-y-2">${visible.map(r => `<div class="tx-row flex items-center justify-between gap-2 flex-wrap">
+      <span class="min-w-0">
+        <b class="block truncate text-sm">${escapeHtml(r.title || paidActionLabel(r.action, lang))}</b>
+        <small class="text-[var(--text-secondary)]">${escapeHtml(paidActionLabel(r.action, lang))}${r.amountMinor ? ` • ${escapeHtml(formatCurrency(r.amountMinor, r.currency || 'THB'))}` : ''} • ${th('ผู้ขอ', 'Requested by')} ${escapeHtml(r.requestedByName || '')}${r.reason ? ` • “${escapeHtml(String(r.reason).slice(0, 80))}”` : ''}</small>
+      </span>
+      <span class="flex items-center gap-2 flex-shrink-0">${chip(r)}${actions(r)}</span>
+    </div>`).join('')}</div>
+  </div>`;
+}
+
+/** Approve / decline / close one unlock request from the panel. Returns true when the panel should refresh. */
+async function decidePaidUnlock(kind, unlockId, tripId, lang = getLang()) {
+  const th = (a, b) => (lang === 'th' ? a : b);
+  const me = actor();
+  let req = null;
+  try { req = await fetchPaidUnlock(tripId, unlockId); }
+  catch (err) { toast.error(err?.message || String(err)); return false; }
+  if (!req) { toast.warning(th('ไม่พบคำขอนี้แล้ว', 'This request no longer exists')); return false; }
+  const copy = paidUnlockCopy(req.action, lang);
+  const detail = [req.title, req.requestedByName ? `${th('ผู้ขอ', 'Requested by')} ${req.requestedByName}` : '', req.reason || ''].filter(Boolean).join(' • ');
+  let ok = false;
+  if (kind === 'approve') {
+    ok = await confirmAction({ title: copy.approveTitle, message: copy.approveMessage, detail, confirmText: copy.approveConfirm, icon: 'shield-check' });
+  } else if (kind === 'reject') {
+    ok = await confirmAction({ title: copy.rejectTitle, message: copy.rejectMessage, detail, confirmText: copy.rejectConfirm, danger: true, icon: 'shield-x' });
+  } else if (kind === 'revoke') {
+    ok = await confirmAction({ title: copy.revokeTitle, message: copy.revokeMessage, detail, confirmText: copy.revokeConfirm, danger: true, icon: 'lock' });
+  }
+  if (!ok) return false;
+  const tLoad = toast.loading(th('กำลังบันทึก...', 'Saving...'));
+  try {
+    if (kind === 'approve') await approvePaidUnlock(tripId, unlockId, { uid: me.uid, name: me.displayName });
+    else if (kind === 'reject') await rejectPaidUnlock(tripId, unlockId, { uid: me.uid, name: me.displayName });
+    else await revokePaidUnlock(tripId, unlockId);
+    tLoad.close();
+    logActivity(tripId, {
+      type: `paidUnlock.${kind}`, targetId: req.expenseId || req.transferId || unlockId,
+      title: req.title || '', detail: req.requestedByName || '', user: me
+    }).catch(() => {});
+    if (kind !== 'revoke') {
+      notifyPaidUnlockDecided(tripId, { unlock: req, approved: kind === 'approve', author: { id: me.uid, name: me.displayName }, lang }).catch(() => {});
+    }
+    toast.success(kind === 'approve' ? th('อนุมัติแล้ว', 'Approved') : kind === 'reject' ? th('ปฏิเสธคำขอแล้ว', 'Request declined') : th('ปิดสิทธิ์แล้ว', 'Approval closed'));
+    return true;
+  } catch (err) {
+    tLoad.close();
+    toast.error(err?.message || String(err));
+    return false;
+  }
 }
 
 /* ================================================================== *
@@ -7659,6 +7891,7 @@ async function renderExpenses(params) {
       </section>
 
       <!-- เฉลี่ยต่อกลุ่ม แล้วแยกเป็นต่อคนของแต่ละกลุ่ม (a request) -->
+      <div id="paid-unlock-panel"></div>
       <div id="exp-group-avg" class="group-avg-strip mb-2"></div>
       <p id="exp-group-note" class="exp-summary-note" hidden></p>
 
@@ -7785,6 +8018,23 @@ async function renderExpenses(params) {
   document.querySelectorAll('#expense-filters .chip, #method-filters .chip, #cat-filters .chip').forEach(btn => btn.setAttribute('aria-pressed', String(btn.classList.contains('chip-active'))));
 
   bind('activity-btn', 'click', () => openActivitySheet(tripId, { isAdmin }));
+
+  // Paid-item approval requests (admin decides; members see their own).
+  async function refreshPaidUnlockPanel() {
+    const box = document.getElementById('paid-unlock-panel');
+    if (!box) return;
+    const requests = await listPaidUnlocks(tripId).catch(() => []);
+    box.innerHTML = paidUnlockPanelHtml(requests, { isAdmin, uid: currentUser?.uid, lang });
+    queueIcons();
+  }
+  document.getElementById('paid-unlock-panel')?.addEventListener('click', async (e) => {
+    const b = e.target.closest?.('[data-unlock-approve], [data-unlock-reject], [data-unlock-revoke]');
+    if (!b) return;
+    const kind = b.dataset.unlockApprove ? 'approve' : b.dataset.unlockReject ? 'reject' : 'revoke';
+    const id = b.dataset.unlockApprove || b.dataset.unlockReject || b.dataset.unlockRevoke;
+    if (await decidePaidUnlock(kind, id, tripId, lang)) refreshPaidUnlockPanel();
+  });
+  refreshPaidUnlockPanel();
 
   /** Comment button + badge for one expense row. */
   function commentButton(expenseId) {
@@ -8319,7 +8569,7 @@ async function renderExpenses(params) {
     if (!ok) return;
     const tLoad = toast.loading(th('กำลังลบ...', 'Deleting...'));
     try {
-      const result = await deleteExpense(tripId, id, currentUser.uid, { allowPaidOverride: gate.paid });
+      const result = await deleteExpense(tripId, id, currentUser.uid, { allowPaidOverride: gate.paid, paidUnlockId: gate.unlockId || null });
       await logActivity(tripId, {
         type: 'expense.delete', targetId: id, title: exp?.title || '',
         detail: exp ? `${formatCurrency(exp.netTotalMinor || 0, exp.currency || currency)} • ${result === 'voided' ? th('ซ่อนไว้ (ลบถาวรไม่ได้)','voided') : th('ลบแล้ว','deleted')}` : '',
@@ -9429,6 +9679,7 @@ async function renderExpenseAdd(params) {
     catch (e) { toast.error(e.message); location.hash = `#/trip/${tripId}/expenses`; return; }
   }
   let allowPaidOverride = false;
+  let paidUnlockId = null;
   if (isStale(token)) return;
 
   const e = expense || {};
@@ -9487,7 +9738,7 @@ async function renderExpenseAdd(params) {
     if (!ok) return;
     const tLoad = toast.loading(th('กำลังลบ...', 'Deleting...'));
     try {
-      await deleteExpense(tripId, editId, currentUser.uid, { allowPaidOverride: gate.paid });
+      await deleteExpense(tripId, editId, currentUser.uid, { allowPaidOverride: gate.paid, paidUnlockId: gate.unlockId || null });
       tLoad.close();
       toast.success(th('ลบแล้ว', 'Deleted'));
       location.hash = `#/trip/${tripId}/expenses`;
@@ -9501,6 +9752,7 @@ async function renderExpenseAdd(params) {
       : { confirmed: true, paid: false };
     if (!paidGate.confirmed) return;
     allowPaidOverride = paidGate.paid;
+    paidUnlockId = paidGate.unlockId || null;
     const submitBtn = document.getElementById('submit-expense');
     submitBtn.disabled = true;
     const tLoad = toast.loading(th('กำลังบันทึก...', 'Saving...'));
@@ -9511,7 +9763,7 @@ async function renderExpenseAdd(params) {
       payload.createdByName = me.displayName;
       payload.updatedByName = me.displayName;
       if (isEdit) {
-        await updateExpense(tripId, editId, payload, currentUser.uid, me, { allowPaidOverride });
+        await updateExpense(tripId, editId, payload, currentUser.uid, me, { allowPaidOverride, paidUnlockId });
       } else {
         savedId = await addExpense(tripId, payload, currentUser.uid, me);
       }
@@ -9545,7 +9797,7 @@ async function renderExpenseAdd(params) {
         try {
           const res = await uploadReceiptImage(tripId, savedId, pendingReceiptFile);
           if (res.url) {
-            await updateExpense(tripId, savedId, { receiptImage: res.url, receiptStorage: res.storage }, currentUser.uid, me, { allowPaidOverride });
+            await updateExpense(tripId, savedId, { receiptImage: res.url, receiptStorage: res.storage }, currentUser.uid, me, { allowPaidOverride, paidUnlockId });
             if (res.storage === 'inline') toast.info(th('เก็บรูปไว้ในเอกสารของทริปนี้', 'Photo stored inside the trip document'));
           } else {
             toast.warning(th('อัปโหลดรูปไม่สำเร็จ — บันทึกค่าใช้จ่ายไว้แล้ว', 'Photo upload failed — the expense was still saved'));
@@ -9559,8 +9811,14 @@ async function renderExpenseAdd(params) {
         }
       } else if (isEdit && receiptCleared) {
         try {
-          await updateExpense(tripId, savedId, { receiptImage: '', receiptStorage: 'none' }, currentUser.uid, me, { allowPaidOverride });
+          await updateExpense(tripId, savedId, { receiptImage: '', receiptStorage: 'none' }, currentUser.uid, me, { allowPaidOverride, paidUnlockId });
         } catch (e) { console.warn('clear receipt failed', e?.message); }
+      }
+      // The approved unlock is single-use: close it now that every write of
+      // this edit flow (payload + receipt) is done.
+      if (paidUnlockId) {
+        await consumePaidUnlock(tripId, paidUnlockId, currentUser.uid).catch(() => {});
+        logActivity(tripId, { type: 'paidUnlock.consume', targetId: editId, title: payload.title || '', detail: '', user: me }).catch(() => {});
       }
       if (!planEstimateSynced) {
         toast.warning(th('บันทึกค่าใช้จ่ายแล้ว แต่แผนเดินทางซิงก์ไม่สำเร็จ', 'Expense saved, but the itinerary estimate could not be synced'));
@@ -9618,6 +9876,7 @@ async function openExpenseSheet({
   const e = expense || defaults || {};
   const editing = Boolean(expense?.id);
   let allowPaidOverride = Boolean(paidOverrideConfirmed && editing);
+  let paidUnlockId = null;
 
   const sheet = showBottomSheet(`
     <div class="space-y-4">
@@ -9674,7 +9933,7 @@ async function openExpenseSheet({
       if (!ok) return;
       const tLoad = toast.loading(th('กำลังลบ...', 'Deleting...'));
       try {
-        const result = await deleteExpense(tripId, expense.id, currentUser.uid, { allowPaidOverride: gate.paid });
+        const result = await deleteExpense(tripId, expense.id, currentUser.uid, { allowPaidOverride: gate.paid, paidUnlockId: gate.unlockId || null });
         await logActivity(tripId, {
           type: 'expense.delete', targetId: expense.id, title: e.title || '',
           detail: `${formatCurrency(e.netTotalMinor || 0, e.currency || baseCurrency)} • ${result === 'voided' ? th('ซ่อนไว้ (ลบถาวรไม่ได้)','voided') : th('ลบแล้ว','deleted')}`,
@@ -9692,9 +9951,10 @@ async function openExpenseSheet({
     ev.preventDefault();
     const paidGate = editing && !allowPaidOverride
       ? await confirmPaidExpenseMutation(tripId, expense, 'edit', lang)
-      : { confirmed: true, paid: allowPaidOverride };
+      : { confirmed: true, paid: allowPaidOverride, unlockId: null };
     if (!paidGate.confirmed) return;
     allowPaidOverride = paidGate.paid;
+    paidUnlockId = paidGate.unlockId || null;
     const btn = document.getElementById('sh-save');
     btn.disabled = true;
     const tLoad = toast.loading(th('กำลังบันทึก...', 'Saving...'));
@@ -9709,7 +9969,7 @@ async function openExpenseSheet({
       payload.createdByName = me.displayName;
       payload.updatedByName = me.displayName;
       let savedId = expense?.id;
-      if (savedId) await updateExpense(tripId, savedId, payload, currentUser.uid, me, { allowPaidOverride });
+      if (savedId) await updateExpense(tripId, savedId, payload, currentUser.uid, me, { allowPaidOverride, paidUnlockId });
       else savedId = await addExpense(tripId, payload, currentUser.uid, me);
       if (payload.cardName) rememberCard(tripId, payload.cardName);
       // The linked place keeps the same numbers as the money book.
@@ -9727,11 +9987,15 @@ async function openExpenseSheet({
       if (pendingReceiptFile && savedId) {
         try {
           const res = await uploadReceiptImage(tripId, savedId, pendingReceiptFile);
-          if (res.url) await updateExpense(tripId, savedId, { receiptImage: res.url, receiptStorage: res.storage }, currentUser.uid, me, { allowPaidOverride });
+          if (res.url) await updateExpense(tripId, savedId, { receiptImage: res.url, receiptStorage: res.storage }, currentUser.uid, me, { allowPaidOverride, paidUnlockId });
         } catch (photoErr) { console.warn('receipt save failed', photoErr); }
       } else if (editing && receiptCleared) {
-        try { await updateExpense(tripId, savedId, { receiptImage: '', receiptStorage: 'none' }, currentUser.uid, me, { allowPaidOverride }); }
+        try { await updateExpense(tripId, savedId, { receiptImage: '', receiptStorage: 'none' }, currentUser.uid, me, { allowPaidOverride, paidUnlockId }); }
         catch (err) { console.warn('clear receipt failed', err?.message); }
+      }
+      if (paidUnlockId) {
+        await consumePaidUnlock(tripId, paidUnlockId, currentUser.uid).catch(() => {});
+        logActivity(tripId, { type: 'paidUnlock.consume', targetId: savedId, title: payload.title || '', detail: '', user: me }).catch(() => {});
       }
       form.clearPendingReceipt();
       tLoad.close();
@@ -9814,7 +10078,7 @@ async function linkBookingToExpense(tripId, payload, expenseId) {
  * and the expense it is linked to follow. Returns { skippedCurrency } when the expense
  * is in another currency (its own rate is left alone) or { error } if a write failed.
  */
-async function syncBookingCost(tripId, booking, prev, { allowPaidOverride = false } = {}) {
+async function syncBookingCost(tripId, booking, prev, { allowPaidOverride = false, paidUnlockId: gateUnlockId = null } = {}) {
   const cur = booking.currency || 'THB';
   const costMinor = Math.max(0, Math.round(Number(booking.costMinor) || 0));
   if (Number(prev?.costMinor || 0) === costMinor && (prev?.currency || 'THB') === cur) return {};
@@ -9839,11 +10103,12 @@ async function syncBookingCost(tripId, booking, prev, { allowPaidOverride = fals
     }
     if ((expense.currency || 'THB') !== cur) return { skippedCurrency: true };
     const gate = allowPaidOverride
-      ? { confirmed: true, paid: true }
+      ? { confirmed: true, paid: true, unlockId: gateUnlockId }
       : await confirmPaidExpenseMutation(tripId, expense, 'edit', getLang());
     if (!gate.confirmed) return { error: 'paid expense update cancelled' };
     await updateExpense(tripId, expense.id, { reservationId: booking.id, ...expenseUpdateForCost(expense, costMinor) }, uid, null,
-      { allowPaidOverride: gate.paid });
+      { allowPaidOverride: gate.paid, paidUnlockId: gate.unlockId || null });
+    if (gate.unlockId) await consumePaidUnlock(tripId, gate.unlockId, uid).catch(() => {});
     if (booking.expenseId !== expense.id) {
       booking.expenseId = expense.id;
       await updateReservation(tripId, booking.id, { expenseId: expense.id }, uid);
@@ -9864,7 +10129,8 @@ async function adoptExpenseForBooking(tripId, booking, expense) {
   const gate = await confirmPaidExpenseMutation(tripId, expense, 'edit', getLang());
   if (!gate.confirmed) return { cancelled: true };
   await updateExpense(tripId, expense.id, { reservationId: booking.id, ...(sameCurrency ? expenseUpdateForCost(expense, costMinor) : {}) }, uid, null,
-    { allowPaidOverride: gate.paid });
+    { allowPaidOverride: gate.paid, paidUnlockId: gate.unlockId || null });
+  if (gate.unlockId) await consumePaidUnlock(tripId, gate.unlockId, uid).catch(() => {});
   await updateReservation(tripId, booking.id, { expenseId: expense.id }, uid);
   booking.expenseId = expense.id;
   if (booking.linkedItemId) {
@@ -9955,6 +10221,7 @@ async function renderSettlement(params) {
   const perms = await resolvePermsCached(tripId, trip).catch(() => null);
   if (isStale(token)) return;
   const canPay = !!perms?.canEditExpense;
+  const isTripAdminView = Boolean(perms?.isAdmin);
 
   appEl.innerHTML = `
     <div class="page-enter">
@@ -9979,7 +10246,7 @@ async function renderSettlement(params) {
   `;
   queueIcons();
 
-  let state = { expenses: [], members: [], membersMap: {}, statements: [], balances: [], transactions: [], ledger: [], transfers: [] };
+  let state = { expenses: [], members: [], membersMap: {}, statements: [], balances: [], transactions: [], ledger: [], transfers: [], paidUnlocks: [] };
   let view = 'overview';   // ภาพรวมเป็นค่าเริ่มต้น
   let overviewDetailsExpanded = true;
   let receiptFilter = 'all';  // 'all' = ใบเสร็จทุกคน, หรือ memberId ของคนที่เลือกดู
@@ -10367,41 +10634,93 @@ async function renderSettlement(params) {
       </div>`;
   }
 
-  /** Transfers already marked as paid, newest first, each with an undo button. */
+  /** Undo control for one paid record: locked for members (request approval), direct for admins. */
+  function paidTransferUndoControl(p) {
+    if (!canPay) return '';
+    const unlock = (state.paidUnlocks || []).find(u => u.kind === 'transfer' && u.transferId === p.id);
+    if (unlock?.status === 'pending' && unlock.requestedBy === currentUser?.uid) {
+      return `<span class="badge badge-planned text-xs">${icon('hourglass', 'w-3.5 h-3.5')} ${th('รอแอดมินอนุมัติ', 'Waiting for admin')}</span>`;
+    }
+    const approvedMine = unlock?.status === 'approved' && unlock.requestedBy === currentUser?.uid;
+    const title = approvedMine
+      ? th('ยกเลิกการบันทึก (แอดมินอนุมัติแล้ว)', 'Undo (approved by admin)')
+      : isTripAdminView
+        ? th('ยกเลิกการบันทึก', 'Undo')
+        : th('ขอยกเลิก — ต้องแอดมินอนุมัติก่อน', 'Request undo — needs admin approval first');
+    return `<button class="icon-btn icon-btn-danger no-export" type="button" data-settle-unpay="${escapeHtml(p.id)}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}">${icon(approvedMine ? 'shield-check' : isTripAdminView ? 'undo-2' : 'lock', 'w-3.5 h-3.5')}</button>`;
+  }
+
+  /** Controls for a member payment still awaiting a trip admin's approval. */
+  function pendingTransferControls(p) {
+    const mine = Boolean(p.createdBy) && p.createdBy === currentUser?.uid;
+    const stamp = `<span class="badge badge-pending-review text-xs">${icon('hourglass', 'w-3 h-3')} ${th('รอแอดมินตรวจสอบ', 'Awaiting admin review')}</span>`;
+    if (isTripAdminView) {
+      return `<span class="flex items-center gap-1">${stamp}
+        <button class="btn btn-primary btn-sm" type="button" data-pending-approve="${escapeHtml(p.id)}" title="${escapeHtml(th('อนุมัติ — รายการจะมีผลในยอดคงค้างทันที', 'Approve — counts in balances immediately'))}">${icon('shield-check', 'w-4 h-4')} ${th('อนุมัติ', 'Approve')}</button>
+        <button class="icon-btn icon-btn-danger no-export" type="button" data-pending-reject="${escapeHtml(p.id)}" title="${escapeHtml(th('ปฏิเสธรายการโอนนี้', 'Decline this transfer'))}" aria-label="${escapeHtml(th('ปฏิเสธรายการโอนนี้', 'Decline this transfer'))}">${icon('shield-x', 'w-4 h-4')}</button>
+        ${mine ? `<button class="icon-btn no-export" type="button" data-pending-cancel="${escapeHtml(p.id)}" title="${escapeHtml(th('ยกเลิกคำขอของฉัน', 'Cancel my request'))}" aria-label="${escapeHtml(th('ยกเลิกคำขอของฉัน', 'Cancel my request'))}">${icon('x', 'w-4 h-4')}</button>` : ''}
+      </span>`;
+    }
+    if (mine) {
+      return `<span class="flex items-center gap-1">${stamp}
+        <button class="btn btn-secondary btn-sm" type="button" data-pending-cancel="${escapeHtml(p.id)}" title="${escapeHtml(th('ยกเลิกคำขอ — ยังไม่มีผลต่อยอดคงค้าง', 'Cancel request — not yet counted in balances'))}">${icon('x', 'w-4 h-4')} ${th('ยกเลิกคำขอ', 'Cancel request')}</button>
+      </span>`;
+    }
+    return stamp;
+  }
+
+  /**
+   * Recorded transfers, newest first. Approved ones are "จ่ายแล้ว" with their
+   * paid-lock undo control; a member's still-unapproved payments sit in their
+   * own orange section ("รอแอดมินตรวจสอบ") and count nowhere yet. Rejected
+   * records stay out of the list — the activity log keeps their audit trail.
+   */
   function paidTransfersHtml() {
-    const paid = state.transfers || [];
-    if (!paid.length) return '';
-    return `<div class="card p-5 mt-4" id="paid-card">
+    const all = state.transfers || [];
+    const pending = all.filter(p => transferApprovalOf(p) === 'pending');
+    const paid = all.filter(p => transferApprovalOf(p) === 'approved');
+    if (!pending.length && !paid.length) return '';
+    const rowHtml = (p, isPending) => {
+      const from = state.membersMap[p.fromId];
+      const to = state.membersMap[p.toId];
+      const paidItems = Array.isArray(p.expenseItems) && p.expenseItems.length
+        ? p.expenseItems
+        : (p.expenseIds || []).map(id => {
+          const exp = state.expenses.find(e => e.id === id);
+          const source = transactionSources({ from: p.fromId, to: p.toId }, exp ? [exp] : [])[0];
+          return { expenseId: id, title: exp?.title || id, amountMinor: source?.amountMinor || 0 };
+        });
+      const itemBadge = isPending
+        ? `<span class="badge badge-pending-review text-xs">${th('รอแอดมินตรวจสอบ', 'Awaiting review')}</span>`
+        : `<span class="badge badge-completed text-xs">${th('จ่ายแล้ว', 'Paid')}</span>`;
+      return `<div class="tx-row flex flex-col gap-2${isPending ? ' tx-row--pending' : ''}">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs min-w-0 truncate">${escapeHtml(from?.displayName || '?')} → ${escapeHtml(to?.displayName || '?')}
+            <span class="text-[var(--text-tertiary)]">• ${escapeHtml(p.date || '')}${p.note ? ` • ${escapeHtml(p.note)}` : ''}</span></span>
+          <span class="flex items-center gap-2 flex-shrink-0">${moneyPair(p.amountMinor)}
+            ${isPending ? pendingTransferControls(p) : paidTransferUndoControl(p)}</span>
+        </div>
+        ${paidItems.length ? `<div class="tx-paid-items">${paidItems.map(item => `<div class="tx-paid-item">
+          <span class="min-w-0 truncate">${escapeHtml(item.title || item.expenseId || '')} ${itemBadge}</span>
+          <b>${moneyPair(item.amountMinor || 0)}</b>
+        </div>`).join('')}</div>` : ''}
+      </div>`;
+    };
+    return `${pending.length ? `<div class="card p-5 mt-4 tx-pending-card" id="pending-card">
+      <h4 class="font-semibold text-sm flex items-center gap-2 mb-3 settlement-heading-band settlement-heading-band--amber">${th('รอแอดมินตรวจสอบ', 'Awaiting admin review')}
+        <span class="badge badge-pending-review text-xs">${pending.length}</span></h4>
+      <p class="text-xs text-[var(--text-secondary)] mb-3">${th('รายการเหล่านี้บันทึกโดยสมาชิกและยังไม่นับเป็นจ่ายแล้ว จนกว่าจะกดอนุมัติ', 'Recorded by members — not counted as paid until approved')}</p>
+      <div class="space-y-2">${pending.map(p => rowHtml(p, true)).join('')}</div>
+    </div>` : ''}${paid.length ? `<div class="card p-5 mt-4" id="paid-card">
       <h4 class="font-semibold text-sm flex items-center gap-2 mb-3 settlement-heading-band settlement-heading-band--green">${th('จ่ายแล้ว', 'Paid')}
         <span class="badge badge-completed text-xs">${paid.length}</span></h4>
-      <div class="space-y-2">${paid.map(p => {
-        const from = state.membersMap[p.fromId];
-        const to = state.membersMap[p.toId];
-        const paidItems = Array.isArray(p.expenseItems) && p.expenseItems.length
-          ? p.expenseItems
-          : (p.expenseIds || []).map(id => {
-            const exp = state.expenses.find(e => e.id === id);
-            const source = transactionSources({ from: p.fromId, to: p.toId }, exp ? [exp] : [])[0];
-            return { expenseId: id, title: exp?.title || id, amountMinor: source?.amountMinor || 0 };
-          });
-        return `<div class="tx-row flex flex-col gap-2">
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-xs min-w-0 truncate">${escapeHtml(from?.displayName || '?')} → ${escapeHtml(to?.displayName || '?')}
-              <span class="text-[var(--text-tertiary)]">• ${escapeHtml(p.date || '')}${p.note ? ` • ${escapeHtml(p.note)}` : ''}</span></span>
-            <span class="flex items-center gap-2 flex-shrink-0">${moneyPair(p.amountMinor)}
-              ${canPay ? `<button class="icon-btn icon-btn-danger no-export" type="button" data-settle-unpay="${escapeHtml(p.id)}" title="${th('ยกเลิกการบันทึก', 'Undo')}" aria-label="${th('ยกเลิกการบันทึก', 'Undo')}">${icon('undo-2', 'w-3.5 h-3.5')}</button>` : ''}</span>
-          </div>
-          ${paidItems.length ? `<div class="tx-paid-items">${paidItems.map(item => `<div class="tx-paid-item">
-            <span class="min-w-0 truncate">${escapeHtml(item.title || item.expenseId || '')} <span class="badge badge-completed text-xs">${th('จ่ายแล้ว','Paid')}</span></span>
-            <b>${moneyPair(item.amountMinor || 0)}</b>
-          </div>`).join('')}</div>` : ''}
-        </div>`;
-      }).join('')}</div>
-    </div>`;
+      <div class="space-y-2">${paid.map(p => rowHtml(p, false)).join('')}</div>
+    </div>` : ''}`;
   }
 
   function transactionsHtml() {
-    return remainingTransactionsHtml() + paidTransfersHtml();
+    return `<div id="paid-unlock-panel">${paidUnlockPanelHtml(state.paidUnlocks || [], { isAdmin: isTripAdminView, uid: currentUser?.uid, lang })}</div>`
+      + remainingTransactionsHtml() + paidTransfersHtml();
   }
 
   /**
@@ -10448,7 +10767,7 @@ async function renderSettlement(params) {
       saveButton.disabled = true;
       const tLoad = toast.loading(th('กำลังบันทึก...', 'Saving...'));
       try {
-        await recordTransfer(tripId, {
+        const recordedTransferId = await recordTransfer(tripId, {
           fromId, toId, amountMinor: amount,
           expenseIds: picked ? picked.map(e => e.expenseId) : [],
           date: root.querySelector('#tr-date').value || today,
@@ -10456,13 +10775,24 @@ async function renderSettlement(params) {
         }, currentUser?.uid);
         tLoad.close();
         sheet.close();
-        toast.success(th('บันทึกการโอนแล้ว', 'Transfer recorded'));
-        notifyTransferRecorded(tripId, {
-          transfer: { fromId, toId, amountMinor: amount },
-          memberNameOf: (id) => state.membersMap[id]?.displayName || id,
-          author: { id: currentUser?.uid, name: currentUserDisplayName() },
-          lang
-        }).catch(() => {});
+        // A trip admin's payment is paid at once; a member's stays orange
+        // "รอแอดมินตรวจสอบ" until an admin approves it (recordTransfer
+        // decides from the same trip-admin role the rules enforce).
+        const pendingReview = !isTripAdminView;
+        toast.success(pendingReview
+          ? th('บันทึกแล้ว — รอแอดมินตรวจสอบ', 'Saved — waiting for admin review')
+          : th('บันทึกการโอนแล้ว', 'Transfer recorded'));
+        const memberNameOf = (id) => state.membersMap[id]?.displayName || id;
+        const author = { id: currentUser?.uid, name: currentUserDisplayName() };
+        if (pendingReview) {
+          notifyTransferPending(tripId, { transfer: { fromId, toId, amountMinor: amount }, memberNameOf, author, lang }).catch(() => {});
+          logActivity(tripId, {
+            type: 'transfer.pending', targetId: recordedTransferId,
+            title: `${memberNameOf(fromId)} → ${memberNameOf(toId)}`, detail: money(amount), user: actor()
+          }).catch(() => {});
+        } else {
+          notifyTransferRecorded(tripId, { transfer: { fromId, toId, amountMinor: amount }, memberNameOf, author, lang }).catch(() => {});
+        }
         load();
       } catch (e) { tLoad.close(); saveButton.disabled = false; toast.error(e.message || String(e)); }
     });
@@ -10470,18 +10800,85 @@ async function renderSettlement(params) {
 
   async function undoTransfer(transferId) {
     const transfer = (state.transfers || []).find(t => t.id === transferId);
-    if (transfer?.expenseIds?.length) {
-      const copy = paidMutationCopy('undo', lang);
-      const first = await confirmAction({ title: copy.firstTitle, message: copy.firstMessage, confirmText: copy.firstConfirm, danger: true, icon: 'badge-alert' });
-      if (!first) return;
-      const final = await confirmAction({ title: copy.finalTitle, message: copy.finalMessage, detail: copy.finalDetail, confirmText: copy.finalConfirm, danger: true, icon: 'triangle-alert' });
-      if (!final) return;
-    } else if (!window.confirm(th('ยกเลิกการบันทึกการโอนนี้?', 'Undo this recorded transfer?'))) return;
+    if (!transfer) return;
+    const fromName = state.membersMap[transfer.fromId]?.displayName || transfer.fromId;
+    const toName = state.membersMap[transfer.toId]?.displayName || transfer.toId;
+    // A paid record is locked: members request an admin approval first,
+    // admins self-approve behind the severe confirmations.
+    const gate = await confirmPaidTransferUndo(tripId, transfer, lang, {
+      title: `${fromName} → ${toName} ${money(transfer.amountMinor || 0)}`
+    });
+    if (!gate.confirmed) return;
     try {
-      await deleteTransfer(tripId, transferId);
+      await deleteTransfer(tripId, transferId, { userId: currentUser?.uid, isAdmin: Boolean(gate.isAdmin) });
+      await logActivity(tripId, {
+        type: 'settlement.undo', targetId: transferId,
+        title: `${fromName} → ${toName}`, detail: money(transfer.amountMinor || 0), user: actor()
+      }).catch(() => {});
       toast.success(th('ยกเลิกแล้ว', 'Undone'));
       load();
     } catch (e) { toast.error(e.message || String(e)); }
+  }
+
+  /** Admin review (or recorder cancel) of a member's pending payment. */
+  async function decidePendingTransfer(kind, transferId) {
+    const transfer = (state.transfers || []).find(t => t.id === transferId);
+    if (!transfer || transferApprovalOf(transfer) !== 'pending') return;
+    const fromName = state.membersMap[transfer.fromId]?.displayName || transfer.fromId;
+    const toName = state.membersMap[transfer.toId]?.displayName || transfer.toId;
+    const title = `${fromName} → ${toName} ${money(transfer.amountMinor || 0)}`;
+    const detail = [title, transfer.note || ''].filter(Boolean).join(' • ');
+    let ok = false;
+    if (kind === 'approve') {
+      if (!isTripAdminView) return;
+      ok = await confirmAction({
+        title: th('อนุมัติรายการโอนนี้?', 'Approve this transfer?'),
+        message: th('รายการนี้จะนับเป็นจ่ายแล้วในยอดคงค้างทันที และบิลที่เกี่ยวข้องจะถูกล็อค', 'This transfer counts as paid in the balances immediately, and its bills become locked'),
+        detail, confirmText: th('อนุมัติ', 'Approve'), icon: 'shield-check'
+      });
+    } else if (kind === 'reject') {
+      if (!isTripAdminView) return;
+      ok = await confirmAction({
+        title: th('ปฏิเสธรายการโอนนี้?', 'Decline this transfer?'),
+        message: th('รายการจะไม่ถูกนับเป็นจ่ายแล้ว และผู้บันทึกจะได้รับแจ้งเตือน', 'It will not count as paid, and the recorder will be notified'),
+        detail, confirmText: th('ปฏิเสธ', 'Decline'), danger: true, icon: 'shield-x'
+      });
+    } else {
+      ok = await confirmAction({
+        title: th('ยกเลิกคำขอโอนนี้?', 'Cancel this transfer request?'),
+        message: th('รายการที่รอตรวจสอบจะถูกลบออก — ยังไม่มีผลต่อยอดคงค้าง', 'The pending record will be removed — it never affected the balances'),
+        detail, confirmText: th('ยกเลิกคำขอ', 'Cancel request'), danger: true, icon: 'x'
+      });
+    }
+    if (!ok) return;
+    const tLoad = toast.loading(th('กำลังบันทึก...', 'Saving...'));
+    try {
+      if (kind === 'cancel') {
+        await deleteTransfer(tripId, transferId, { userId: currentUser?.uid, isAdmin: isTripAdminView });
+        tLoad.close();
+        logActivity(tripId, {
+          type: 'transfer.cancel', targetId: transferId, title,
+          detail: money(transfer.amountMinor || 0), user: actor()
+        }).catch(() => {});
+        toast.success(th('ยกเลิกคำขอแล้ว', 'Request cancelled'));
+      } else {
+        await reviewTransfer(tripId, transferId, { approved: kind === 'approve', userId: currentUser?.uid });
+        tLoad.close();
+        logActivity(tripId, {
+          type: kind === 'approve' ? 'transfer.approve' : 'transfer.reject', targetId: transferId, title,
+          detail: money(transfer.amountMinor || 0), user: actor()
+        }).catch(() => {});
+        notifyTransferReviewed(tripId, {
+          transfer, approved: kind === 'approve',
+          memberNameOf: (id) => state.membersMap[id]?.displayName || id,
+          author: { id: currentUser?.uid, name: currentUserDisplayName() }, lang
+        }).catch(() => {});
+        toast.success(kind === 'approve'
+          ? th('อนุมัติแล้ว — นับในยอดคงค้างแล้ว', 'Approved — now counted in balances')
+          : th('ปฏิเสธรายการแล้ว', 'Transfer declined'));
+      }
+      load();
+    } catch (e) { tLoad.close(); toast.error(e.message || String(e)); }
   }
 
   /**
@@ -10505,17 +10902,31 @@ async function renderSettlement(params) {
     return SETTLE_ACCENT_PALETTE[index % SETTLE_ACCENT_PALETTE.length];
   }
 
-  function billItemHtml(edge, { payerId, recipientId }) {
+  function billItemHtml(edge, { payerId, recipientId, recipient = null, pendingByExpense = null, pendingPlainByPair = null }) {
     const incoming = signedEdge(edge, payerId);
     const pickable = canPay && edge.from === payerId && edge.to === recipientId && edge.remainingMinor > 0;
     const settled = edge.remainingMinor <= 0;
     const partly = !settled && edge.settledMinor > 0;
-    const stateClass = settled ? 'is-settled' : partly ? 'is-partly' : '';
+    // Orange while a member-recorded payment covering this bill — or a plain
+    // payment for the same pair — waits for a trip admin's approval: the bill
+    // is NOT paid yet (still in every balance), its payment is only in flight.
+    const billPendingMinor = pendingByExpense?.get(JSON.stringify([edge.expenseId, edge.from, edge.to])) || 0;
+    const pairPendingMinor = billPendingMinor ? 0 : (pendingPlainByPair?.get(JSON.stringify([edge.from, edge.to])) || 0);
+    const pendingReview = !settled && (billPendingMinor > 0 || pairPendingMinor > 0);
+    const stateClass = settled ? 'is-settled' : pendingReview ? 'is-pending' : partly ? 'is-partly' : '';
+    // Gross-open but already covered by a netted (plain) payment for this pair:
+    // the bill is only open *before offset* — label it as paid-netted instead
+    // of "ค้างจ่าย" so it cannot be mistaken for money still owed in full.
+    const nettedPaid = !settled && !partly && !pendingReview && recipient && recipientHeadlineKind(recipient) === 'nettedPaid';
     const status = settled
       ? `<span class="tx-bill-status tx-bill-status--paid">${th('จ่ายแล้ว', 'Paid')}</span>`
-      : partly
-        ? `<span class="tx-bill-status tx-bill-status--partly">${th('จ่ายแล้วบางส่วน', 'Partly paid')}</span>`
-        : `<span class="tx-bill-status">${th('ค้างจ่าย', 'Open')}</span>`;
+      : pendingReview
+        ? `<span class="tx-bill-status tx-bill-status--pending">${th('รอแอดมินตรวจสอบ', 'Awaiting admin review')}</span>`
+        : partly
+          ? `<span class="tx-bill-status tx-bill-status--partly">${th('จ่ายแล้วบางส่วน', 'Partly paid')}</span>`
+          : nettedPaid
+            ? `<span class="tx-bill-status tx-bill-status--paid">${th('จ่ายยอดสุทธิแล้ว', 'Paid (netted)')}</span>`
+            : `<span class="tx-bill-status">${th('ค้างจ่าย', 'Open')}</span>`;
     const amount = settled ? edge.amountMinor : edge.remainingMinor;
     const stamp = settled ? `<span class="tx-stamp-paid">${th('จ่ายแล้ว', 'Paid')}</span>` : '';
     return `<div class="tx-bill-row ${stateClass}">
@@ -10535,6 +10946,12 @@ async function renderSettlement(params) {
     }
     // Built from open bills, so a debt that offsets to zero still lists its bills.
     const payerGroups = groupOpenDebtsByPayer(state.ledger || [], state.transactions);
+    // Member payments awaiting an admin's approval: excluded from the balances
+    // above, but their bills/rows are painted orange until reviewed.
+    const pendingList = (state.transfers || []).filter(t => transferApprovalOf(t) === 'pending');
+    const pendingByExpense = pendingBillMinorByExpense(pendingList);
+    const pendingPlainByPair = pendingPlainMinorByPair(pendingList);
+    const pendingByPair = pendingMinorByPair(pendingList);
     return `<div class="card p-4" id="tx-card">
       <div class="flex items-center justify-between gap-2 mb-4 flex-wrap">
         <h4 class="font-semibold text-sm flex items-center gap-2 settlement-heading-band settlement-heading-band--blue">${t('transactions')}
@@ -10548,8 +10965,11 @@ async function renderSettlement(params) {
       <div class="tx-list" id="tx-list">${payerGroups.map((group, index) => {
         const from = state.membersMap[group.from] || {};
         // v49: the head no longer repeats “ต้องโอนให้ …” — the recipient rows below
-        // already carry every name and amount. Only the nets-to-zero note stays.
-        const headNote = group.recipients.some(r => r.netMinor > 0)
+        // already carry every name and amount. The nets-to-zero note only stays
+        // while gross bills are actually still open in this group — a group
+        // whose bills are all settled (every row จ่ายแล้วทั้งหมด) must not claim
+        // there is anything left to pick.
+        const headNote = group.recipients.some(r => r.netMinor > 0) || openGrossMinorOfGroup(group) <= 0
           ? ''
           : th('หักกลบเป็นศูนย์ — ยังมีบิลค้างให้เลือกจ่าย', 'Nets to zero — open bills can still be paid');
         return `<section class="tx-payer-group" data-tx-payer="${escapeHtml(group.from)}" style="--tx-accent:${escapeHtml(settleAccent(from.color, index))}">
@@ -10570,38 +10990,48 @@ async function renderSettlement(params) {
               const items = pairBillItems(state.ledger || [], group.from, recipient.to);
               const openCount = items.filter(e => e.remainingMinor > 0 && e.from === group.from && e.to === recipient.to).length;
               const pickable = canPay && openCount > 0;
-              // "Paid in full" is only true when nothing is open in EITHER direction.
-              // When this payer's bills to the recipient are all settled but the
-              // recipient still owes this payer (the reverse bills listed below),
-              // the row shows that reverse amount as a positive summary figure —
-              // the same direction as every other amount in the column (money
-              // this payer receives from the recipient; it is not part of this
-              // group's "total to send", which stays the netted payer→recipient
-              // sum). No explanatory reverse line: it only confused. The reverse
-              // bills themselves are paid from the recipient's own group.
+              // The headline follows the SIGNED pair position (recipientHeadlineKind):
+              // positive = this payer still sends (netMinor, in the group total);
+              // negative = the pair flipped and the recipient sends money back —
+              // shown as a positive figure (money this payer receives; never part
+              // of this group's "total to send", which stays the netted
+              // payer→recipient sum). Signed zero splits into: settled in both
+              // directions (จ่ายแล้วทั้งหมด), gross-open already covered by a netted
+              // plain payment (จ่ายยอดสุทธิแล้ว — correctly absent from the total),
+              // or genuinely offsetting open bills (สุทธิ 0, see the gross line).
               const reverseNet = recipient.reverseNetMinor || 0;
               const reverseGross = recipient.reverseGrossMinor || 0;
-              const headline = recipient.netMinor > 0
+              const headlineKind = recipientHeadlineKind(recipient);
+              const headline = headlineKind === 'net'
                 ? moneyPair(recipient.netMinor)
-                : recipient.grossMinor <= 0 && reverseNet > 0
+                : headlineKind === 'reverse'
                   ? moneyPair(reverseNet)
-                  : recipient.paidMinor > 0 && recipient.grossMinor <= 0 && reverseGross <= 0
+                  : headlineKind === 'allPaid'
                     ? `<span class="tx-stamp-paid">${th('จ่ายแล้วทั้งหมด', 'All paid')}</span>`
-                    : `<span class="tx-zero-net">${th('สุทธิ 0', 'Net 0')}</span>`;
+                    : headlineKind === 'nettedPaid'
+                      ? `<span class="tx-stamp-paid">${th('จ่ายยอดสุทธิแล้ว', 'Paid (netted)')}</span>`
+                      : `<span class="tx-zero-net">${th('สุทธิ 0', 'Net 0')}</span>`;
+              const grossLine = recipient.grossMinor > 0
+                ? `<small class="tx-gross-line">${th('ค้างรวมก่อนหักกลบ', 'Open before offset')} ${money(recipient.grossMinor)}${headlineKind === 'zero' && reverseGross > 0 ? ` • ${escapeHtml(th(`หักกลบกับที่ ${to.displayName || 'อีกฝ่าย'} ต้องจ่ายคืน`, `offset by what ${to.displayName || 'they'} owe back`))} ${money(reverseGross)}` : ''}</small>`
+                : '';
+              const pairPendingTotal = pendingByPair.get(JSON.stringify([group.from, recipient.to])) || 0;
+              const pendingLine = pairPendingTotal > 0
+                ? `<small class="tx-pending-line">${icon('hourglass', 'w-3.5 h-3.5')} ${th('รอแอดมินตรวจสอบ', 'Awaiting admin review')} ${money(pairPendingTotal)}</small>`
+                : '';
               return `<div class="tx-row tx-recipient-row" data-tx-recipient="${escapeHtml(recipient.to)}" data-tx-net="${recipient.netMinor}">
                 <div class="tx-recipient-head">
                   <button type="button" class="tx-person-link tx-recipient-person" data-settle-person="${escapeHtml(recipient.to)}" aria-label="${escapeHtml(th(`ดูรายการค่าใช้จ่ายของ ${to.displayName || 'สมาชิก'}`, `View expenses for ${to.displayName || 'member'}`))}">
                     <span class="avatar" style="${avatarStyle(to.color)};width:28px;height:28px;font-size:12px;">${to.photoURL ? `<img decoding="async" src="${escapeHtml(to.photoURL)}" class="w-full h-full rounded-full object-cover" alt="">` : escapeHtml(getInitials(to.displayName || ''))}</span>
                     <span class="min-w-0"><small>${th('โอนให้','Pay to')}</small><b class="block truncate">${escapeHtml(to.displayName || th('สมาชิก','Member'))}</b></span>
                   </button>
-                  <div class="tx-recipient-amount">${headline}${recipient.grossMinor > 0 ? `<small class="tx-gross-line">${th('ค้างรวมก่อนหักกลบ', 'Open before offset')} ${money(recipient.grossMinor)}</small>` : ''}</div>
+                  <div class="tx-recipient-amount">${headline}${grossLine}${pendingLine}</div>
                   <div class="tx-row-actions no-export">
                   ${canPay && recipient.netMinor > 0 ? `<button class="btn btn-secondary btn-sm no-export" type="button" data-settle-pay data-settle-from="${escapeHtml(group.from)}" data-settle-to="${escapeHtml(recipient.to)}" data-settle-amount="${recipient.netMinor}">${th('จ่ายแล้ว', 'Mark paid')}</button>` : ''}
                   </div>
                 </div>
                 <details class="tx-details">
                   <summary>${th('รายการทุกบิล','All bills')} (${items.length})</summary>
-                  ${items.length ? `<div class="tx-sources">${items.map(e => billItemHtml(e, { payerId: group.from, recipientId: recipient.to })).join('')}</div>` : `<p class="tx-details-note">${th('ไม่พบรายการค่าใช้จ่ายระหว่างสองคนนี้','No bills found between these two.')}</p>`}
+                  ${items.length ? `<div class="tx-sources">${items.map(e => billItemHtml(e, { payerId: group.from, recipientId: recipient.to, recipient, pendingByExpense, pendingPlainByPair })).join('')}</div>` : `<p class="tx-details-note">${th('ไม่พบรายการค่าใช้จ่ายระหว่างสองคนนี้','No bills found between these two.')}</p>`}
                   ${pickable ? `<div class="tx-pick-bar no-export" data-pick-bar hidden>
                     <span class="tx-pick-summary" data-pick-summary></span>
                     <button class="btn btn-primary btn-sm" type="button" data-settle-pay-selected data-settle-from="${escapeHtml(group.from)}" data-settle-to="${escapeHtml(recipient.to)}" disabled>${th('บันทึกจ่ายรายการที่เลือก','Mark selected as paid')}</button>
@@ -11919,7 +12349,7 @@ async function renderSettlement(params) {
       // A balance is financial advice: always read the current expense book here.
       // The general 5-minute dashboard cache can otherwise omit another member's
       // recently-created expense on this device.
-      const { expenses, members: rawMembers, transfers } = await fetchSettlementData(tripId, { fresh: true });
+      const { expenses, members: rawMembers, transfers, paidUnlocks } = await fetchSettlementData(tripId, { fresh: true, paidUnlocks: true });
       commentsAll = await listComments(tripId).catch(() => []);
       commentMap = commentsByExpense(commentsAll);
       if (!document.getElementById('settlement-content')) return;
@@ -11935,7 +12365,7 @@ async function renderSettlement(params) {
       const { balances, transactions, ledger } = calculateSettlement(normalized, members, transfers || []);
       const statements = buildSettlementStatements(normalized, members, { transfers: transfers || [] });
       thbRate = resolveTripThbRate(trip, expenses, currency);
-      state = { expenses: normalized, members, membersMap, statements, balances, transactions, ledger, transfers: transfers || [] };
+      state = { expenses: normalized, members, membersMap, statements, balances, transactions, ledger, transfers: transfers || [], paidUnlocks: paidUnlocks || [] };
       renderView();
       // No rate anywhere → tell the user how to get the baht column.
       if (currency !== 'THB' && !(thbRate > 0)) {
@@ -12055,7 +12485,7 @@ async function renderSettlement(params) {
     bar.querySelector('[data-settle-pay-selected]').disabled = checked.length === 0;
   });
 
-  document.getElementById('settlement-content')?.addEventListener('click', (e) => {
+  document.getElementById('settlement-content')?.addEventListener('click', async (e) => {
     // A credit-card summary tile opens that card's item list (the overview is
     // re-rendered on every recalculate, so the handler lives on the container).
     const cardTile = e.target.closest?.('[data-card-summary]');
@@ -12075,6 +12505,20 @@ async function renderSettlement(params) {
     const pay = e.target.closest?.('[data-settle-pay]');
     if (pay && canPay) {
       openPayTransferSheet({ fromId: pay.dataset.settleFrom, toId: pay.dataset.settleTo, amountMinor: Number(pay.dataset.settleAmount) });
+      return;
+    }
+    const reviewBtn = e.target.closest?.('[data-pending-approve], [data-pending-reject], [data-pending-cancel]');
+    if (reviewBtn) {
+      const kind = reviewBtn.dataset.pendingApprove ? 'approve' : reviewBtn.dataset.pendingReject ? 'reject' : 'cancel';
+      const id = reviewBtn.dataset.pendingApprove || reviewBtn.dataset.pendingReject || reviewBtn.dataset.pendingCancel;
+      await decidePendingTransfer(kind, id);
+      return;
+    }
+    const unlockBtn = e.target.closest?.('[data-unlock-approve], [data-unlock-reject], [data-unlock-revoke]');
+    if (unlockBtn) {
+      const kind = unlockBtn.dataset.unlockApprove ? 'approve' : unlockBtn.dataset.unlockReject ? 'reject' : 'revoke';
+      const id = unlockBtn.dataset.unlockApprove || unlockBtn.dataset.unlockReject || unlockBtn.dataset.unlockRevoke;
+      if (await decidePaidUnlock(kind, id, tripId, lang)) load();
       return;
     }
     const undo = e.target.closest?.('[data-settle-unpay]');

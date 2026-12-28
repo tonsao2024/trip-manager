@@ -223,10 +223,80 @@ export function selectableBillItems(ledger = [], from, to) {
   return ledger.filter(e => e.from === from && e.to === to && e.remainingMinor > 0);
 }
 
+/**
+ * Payment-approval state of a recorded transfer (settlement-page security):
+ * a non-admin member's payment only becomes "paid" once a trip admin approves
+ * it, so until then it must be invisible to every balance.
+ *   'pending'   recorded, waiting for an admin review
+ *   'rejected'  declined by an admin — kept for audit, never counted
+ *   'approved'  counts in full. Documents written before the field existed
+ *               are legacy records and count as approved.
+ */
+export function transferApprovalOf(t) {
+  const s = t?.approvalStatus;
+  return s === 'pending' || s === 'rejected' ? s : 'approved';
+}
+
+/** The transfers that actually move money — the only ones settlement math may see. */
+export function effectiveTransfers(transfers = []) {
+  return (transfers || []).filter(t => transferApprovalOf(t) === 'approved');
+}
+
+/** Recorded payments still waiting for a trip admin's approval. */
+export function pendingTransfersOf(transfers = []) {
+  return (transfers || []).filter(t => transferApprovalOf(t) === 'pending');
+}
+
+/**
+ * Pending minor per directed bill edge, keyed JSON [expenseId, fromId, toId] —
+ * what the settlement list needs to paint those bill rows orange
+ * ("รอแอดมินตรวจสอบ") while the payment they belong to is unapproved.
+ */
+export function pendingBillMinorByExpense(transfers = []) {
+  const out = new Map();
+  for (const t of pendingTransfersOf(transfers)) {
+    for (const item of Array.isArray(t.expenseItems) ? t.expenseItems : []) {
+      const amount = Math.round(Number(item?.amountMinor) || 0);
+      const expenseId = String(item?.expenseId || '');
+      if (!expenseId || !(amount > 0)) continue;
+      const key = JSON.stringify([expenseId, t.fromId, t.toId]);
+      out.set(key, (out.get(key) || 0) + amount);
+    }
+  }
+  return out;
+}
+
+/** All pending minor (bill-attributed + plain) per directed pair, keyed JSON [fromId, toId]. */
+export function pendingMinorByPair(transfers = []) {
+  const out = new Map();
+  for (const t of pendingTransfersOf(transfers)) {
+    const amount = Math.round(Number(t.amountMinor) || 0);
+    if (!(amount > 0) || !t.fromId || !t.toId) continue;
+    const key = JSON.stringify([t.fromId, t.toId]);
+    out.set(key, (out.get(key) || 0) + amount);
+  }
+  return out;
+}
+
+/** Plain (unattributed) pending payments per directed pair, keyed JSON [fromId, toId]. */
+export function pendingPlainMinorByPair(transfers = []) {
+  const out = new Map();
+  for (const t of pendingTransfersOf(transfers)) {
+    if (Array.isArray(t.expenseIds) && t.expenseIds.length) continue;
+    const amount = Math.round(Number(t.amountMinor) || 0);
+    if (!(amount > 0) || !t.fromId || !t.toId) continue;
+    const key = JSON.stringify([t.fromId, t.toId]);
+    out.set(key, (out.get(key) || 0) + amount);
+  }
+  return out;
+}
+
 export function calculateSettlement(expenses, members, transfers = [], { includeEstimated = false } = {}) {
-  const balances = applyTransfers(calculateNetBalances(expenses, members, { includeEstimated }), transfers);
-  const transactions = settleByBill(expenses, transfers, 0, { includeEstimated });
-  const ledger = settleEdges(billEdges(expenses, { includeEstimated }), transfers).edges;
+  // Unapproved (pending admin review) and rejected payments never move a balance.
+  const effective = effectiveTransfers(transfers);
+  const balances = applyTransfers(calculateNetBalances(expenses, members, { includeEstimated }), effective);
+  const transactions = settleByBill(expenses, effective, 0, { includeEstimated });
+  const ledger = settleEdges(billEdges(expenses, { includeEstimated }), effective).edges;
   return { balances, transactions, ledger };
 }
 
@@ -380,7 +450,8 @@ export function buildSettlementStatements(expenses, members, { includeEstimated 
   }
 
   // Money already sent (จ่ายแล้ว): the sender's balance moves toward zero, the receiver's moves back toward zero.
-  for (const t of transfers || []) {
+  // Payments still awaiting an admin's approval (or rejected) are not sent yet.
+  for (const t of effectiveTransfers(transfers)) {
     const amount = Math.round(Number(t?.amountMinor) || 0);
     if (!(amount > 0) || t.fromId === t.toId) continue;
     if (rows.has(t.fromId)) rows.get(t.fromId).settledMinor = (rows.get(t.fromId).settledMinor || 0) + amount;
@@ -533,13 +604,17 @@ export function planTransfer({ expenses = [], transfers = [], fromId, toId, amou
   if (!Number.isSafeInteger(amount) || !(amount > 0)) throw new Error('Amount must be more than zero');
   const selectedIds = [...new Set((Array.isArray(expenseIds) ? expenseIds : []).filter(id => typeof id === 'string' && id))];
 
+  // Planning sees approved payments only: a bill covered by a still-pending
+  // payment is still open (the admin may decline it), and a pending plain
+  // payment does not shrink what may still be recorded.
+  const effective = effectiveTransfers(transfers);
   if (!selectedIds.length) {
-    const remaining = settleByBill(expenses, transfers).find(t => t.from === fromId && t.to === toId)?.amountMinor || 0;
+    const remaining = settleByBill(expenses, effective).find(t => t.from === fromId && t.to === toId)?.amountMinor || 0;
     if (amount > remaining) throw new Error('ยอดค้างเปลี่ยนแล้ว กรุณาคำนวณใหม่ / Balance changed; please recalculate');
     return { amountMinor: amount, expenseIds: [], expenseItems: [], remainingMinor: remaining };
   }
 
-  const open = new Map(settleEdges(billEdges(expenses), transfers).edges
+  const open = new Map(settleEdges(billEdges(expenses), effective).edges
     .filter(e => e.from === fromId && e.to === toId && e.remainingMinor > 0)
     .map(e => [e.expenseId, e]));
   if (selectedIds.some(id => !open.has(id))) {
@@ -655,4 +730,45 @@ export function groupOpenDebtsByPayer(ledger = [], transactions = []) {
       recipients
     };
   }).sort((a, b) => b.totalMinor - a.totalMinor || b.recipients.reduce((s, r) => s + r.grossMinor, 0) - a.recipients.reduce((s, r) => s + r.grossMinor, 0) || String(a.from).localeCompare(String(b.from)));
+}
+
+/**
+ * Which headline a payer→recipient row shows, decided by the SIGNED pair
+ * position (`signedNetMinor`) — never by one direction alone:
+ *
+ *   'net'        signed > 0 — the payer still sends `netMinor` (in the total)
+ *   'reverse'    signed < 0 — the pair flipped: the recipient must send money
+ *                back. Shown even when gross bills are still open, because a
+ *                plain (netted) overpayment can flip the pair while its bills
+ *                remain gross-open; labelling that "net 0" hides real money.
+ *   'allPaid'    signed 0, nothing open in either direction, something settled
+ *   'nettedPaid' signed 0, gross bills open, nothing open the other way — the
+ *                gross total can only cancel through recorded plain transfers,
+ *                i.e. the pair was already paid as a netted amount. The bills
+ *                stay tickable for an explicit gross settlement, but the row
+ *                must not claim they are simply still owed (and absent from
+ *                the total without explanation).
+ *   'zero'       signed 0 with open bills in both directions (true offset)
+ */
+export function recipientHeadlineKind(r = {}) {
+  const netMinor = Math.round(Number(r.netMinor) || 0);
+  const reverseNetMinor = Math.round(Number(r.reverseNetMinor) || 0);
+  const signedNetMinor = r.signedNetMinor != null
+    ? Math.round(Number(r.signedNetMinor) || 0)
+    : netMinor - reverseNetMinor;
+  if (signedNetMinor < 0) return 'reverse';
+  if (signedNetMinor > 0) return 'net';
+  const grossMinor = Number(r.grossMinor) || 0;
+  const reverseGrossMinor = Number(r.reverseGrossMinor) || 0;
+  if (grossMinor <= 0 && reverseGrossMinor <= 0
+    && ((Number(r.paidMinor) || 0) > 0 || (Number(r.reversePaidMinor) || 0) > 0)) {
+    return 'allPaid';
+  }
+  if (grossMinor > 0 && reverseGrossMinor <= 0) return 'nettedPaid';
+  return 'zero';
+}
+
+/** Gross-open bill total inside one payer group (what can still be picked & paid). */
+export function openGrossMinorOfGroup(group) {
+  return (group?.recipients || []).reduce((s, r) => s + (Number(r.grossMinor) || 0), 0);
 }

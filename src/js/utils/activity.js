@@ -32,7 +32,17 @@ export const ACTIVITY_TYPES = {
   'comment.delete': { th: 'ลบความเห็น', en: 'deleted a comment', icon: 'message-square-x' },
   'category.create': { th: 'เพิ่มกลุ่มค่าใช้จ่าย', en: 'added an expense group', icon: 'layout-grid' },
   'category.update': { th: 'แก้ไขกลุ่มค่าใช้จ่าย', en: 'edited an expense group', icon: 'layout-grid' },
-  'category.delete': { th: 'ลบกลุ่มค่าใช้จ่าย', en: 'deleted an expense group', icon: 'layout-grid' }
+  'category.delete': { th: 'ลบกลุ่มค่าใช้จ่าย', en: 'deleted an expense group', icon: 'layout-grid' },
+  'paidUnlock.request': { th: 'ขออนุมัติแก้ไขรายการที่จ่ายแล้ว', en: 'requested approval to change a paid item', icon: 'lock' },
+  'paidUnlock.approve': { th: 'อนุมัติการแก้ไขรายการที่จ่ายแล้ว', en: 'approved a change to a paid item', icon: 'shield-check' },
+  'paidUnlock.reject': { th: 'ปฏิเสธคำขอแก้ไขรายการที่จ่ายแล้ว', en: 'declined a paid-item change request', icon: 'shield-x' },
+  'paidUnlock.consume': { th: 'ใช้สิทธิ์อนุมัติรายการที่จ่ายแล้ว', en: 'used an approval on a paid item', icon: 'lock-open' },
+  'paidUnlock.revoke': { th: 'ปิดสิทธิ์อนุมัติรายการที่จ่ายแล้ว', en: 'closed an unused paid-item approval', icon: 'lock' },
+  'settlement.undo': { th: 'ยกเลิกการบันทึกจ่ายแล้ว', en: 'undid a recorded paid transfer', icon: 'undo-2' },
+  'transfer.pending': { th: 'บันทึกรายการโอน รอแอดมินตรวจสอบ', en: 'recorded a transfer awaiting admin review', icon: 'hourglass' },
+  'transfer.approve': { th: 'อนุมัติรายการโอน', en: 'approved a transfer', icon: 'shield-check' },
+  'transfer.reject': { th: 'ปฏิเสธรายการโอน', en: 'declined a transfer', icon: 'shield-x' },
+  'transfer.cancel': { th: 'ยกเลิกคำขอโอนที่รอตรวจสอบ', en: 'cancelled a pending transfer request', icon: 'x' }
 };
 
 export function activityLabel(type, lang = 'th') {
