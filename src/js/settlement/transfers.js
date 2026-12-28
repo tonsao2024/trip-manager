@@ -4,7 +4,7 @@
 import { db, serverTimestamp } from '../firebase.js';
 import { collection, doc, getDocFromServer, getDocsFromServer, runTransaction } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { expensesInThb } from '../utils/currency.js';
-import { planTransfer, transferApprovalOf } from '../utils/settlement.js?v=4';
+import { planTransfer, transferApprovalOf } from '../utils/settlement.js?v=5';
 import { transferUnlockId } from '../utils/paidExpenseGuard.js';
 import { resolvePermissions, clearPermissionsCache } from '../utils/permissions.js';
 import { paidLockRef, paidUnlockRef, forgetPaidUnlockCaches } from './paidUnlocks.js';

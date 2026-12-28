@@ -737,11 +737,17 @@ export function groupOpenDebtsByPayer(ledger = [], transactions = []) {
  * position (`signedNetMinor`) — never by one direction alone:
  *
  *   'net'        signed > 0 — the payer still sends `netMinor` (in the total)
- *   'reverse'    signed < 0 — the pair flipped: the recipient must send money
- *                back. Shown even when gross bills are still open, because a
- *                plain (netted) overpayment can flip the pair while its bills
- *                remain gross-open; labelling that "net 0" hides real money.
- *   'allPaid'    signed 0, nothing open in either direction, something settled
+ *   'reverse'    signed < 0 while this direction still has gross-open bills —
+ *                the pair flipped (e.g. a plain overpayment): the recipient
+ *                must send money back, shown as a positive figure; labelling
+ *                that "net 0" would hide real money.
+ *   'allPaid'    this direction's bills are all settled and something was
+ *                paid (gross 0, paid > 0) — stamped even when the pair flipped
+ *                (signed < 0 from reverse bills or an overpayment), because
+ *                the stamp describes THIS row's bills; the UI adds a sub-line
+ *                with the amount the other side must send back so no money
+ *                is hidden. Also reached at signed 0 when only the reverse
+ *                direction ever had bills and those are settled.
  *   'nettedPaid' signed 0, gross bills open, nothing open the other way — the
  *                gross total can only cancel through recorded plain transfers,
  *                i.e. the pair was already paid as a netted amount. The bills
@@ -756,12 +762,14 @@ export function recipientHeadlineKind(r = {}) {
   const signedNetMinor = r.signedNetMinor != null
     ? Math.round(Number(r.signedNetMinor) || 0)
     : netMinor - reverseNetMinor;
-  if (signedNetMinor < 0) return 'reverse';
   if (signedNetMinor > 0) return 'net';
   const grossMinor = Number(r.grossMinor) || 0;
   const reverseGrossMinor = Number(r.reverseGrossMinor) || 0;
+  // This direction fully paid → stamp, even if the pair flipped overall.
+  if (grossMinor <= 0 && (Number(r.paidMinor) || 0) > 0) return 'allPaid';
+  if (signedNetMinor < 0) return 'reverse';
   if (grossMinor <= 0 && reverseGrossMinor <= 0
-    && ((Number(r.paidMinor) || 0) > 0 || (Number(r.reversePaidMinor) || 0) > 0)) {
+    && (Number(r.reversePaidMinor) || 0) > 0) {
     return 'allPaid';
   }
   if (grossMinor > 0 && reverseGrossMinor <= 0) return 'nettedPaid';
