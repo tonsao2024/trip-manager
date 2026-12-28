@@ -47,7 +47,7 @@ import { fetchSettlementData, recordTransfer, deleteTransfer, reviewTransfer, fe
 import { listMembers, createMember, updateMember, deleteMember, countMemberReferences, mapFunctionError, MEMBER_ROLES, hydrateMemberPhotos, reactivateLegacyRevoked } from './members/index.js';
 import { dayjs, formatDate, formatTime, formatDuration, getTripDays, determineUpNextDay, parseDurationInput, thaiDate, thaiDateRange } from './utils/date.js';
 import { expensesInThb, convertCurrency, formatCurrency, formatCurrencyHtml, formatAmount, parseCurrencyInput, moneyHtml, thbPlusLabelHtml, origTextChipHtml, getCurrencyDecimals, toMinor, fromMinor, calculateNetTotal, toThbMinor, resolveTripThbRate, rememberThbRate, distributeBudgetEqually, tripCurrencyList } from './utils/currency.js';
-import { calculateSettlement, buildSettlementStatements, transactionSources, cardSummary, pendingPayerExpenses, groupTransfersByPayer, groupOpenDebtsByPayer, pairBillItems, selectableBillItems, recipientHeadlineKind, openGrossMinorOfGroup, transferApprovalOf, pendingBillMinorByExpense, pendingPlainMinorByPair, pendingMinorByPair } from './utils/settlement.js?v=4';
+import { calculateSettlement, buildSettlementStatements, transactionSources, cardSummary, pendingPayerExpenses, groupTransfersByPayer, groupOpenDebtsByPayer, pairBillItems, selectableBillItems, recipientHeadlineKind, openGrossMinorOfGroup, transferApprovalOf, pendingBillMinorByExpense, pendingPlainMinorByPair, pendingMinorByPair } from './utils/settlement.js?v=5';
 import { debtMapColor, debtMapCanvas, debtMapNodeAngles, debtMapOrderNodes, debtMapEdgeGeometry, layoutDebtMapAmounts, completeDebtMapAmounts, debtMapEdgeRuns } from './utils/debtMap.js';
 import { splitCustom, splitEqual, participantsOf, averagePerPerson, scaleToTotal } from './utils/split.js';
 import { escapeHtml, sanitizeUrl } from './utils/sanitize.js';
@@ -10995,10 +10995,14 @@ async function renderSettlement(params) {
               // negative = the pair flipped and the recipient sends money back —
               // shown as a positive figure (money this payer receives; never part
               // of this group's "total to send", which stays the netted
-              // payer→recipient sum). Signed zero splits into: settled in both
-              // directions (จ่ายแล้วทั้งหมด), gross-open already covered by a netted
-              // plain payment (จ่ายยอดสุทธิแล้ว — correctly absent from the total),
-              // or genuinely offsetting open bills (สุทธิ 0, see the gross line).
+              // payer→recipient sum). When this direction's own bills are all
+              // settled the row stamps จ่ายแล้วทั้งหมด even if the pair flipped —
+              // the amount owed back then rides on the reverse sub-line below,
+              // so the stamp never reads as "everything between us is settled"
+              // while hiding money. Signed zero otherwise splits into:
+              // gross-open already covered by a netted plain payment
+              // (จ่ายยอดสุทธิแล้ว — correctly absent from the total), or
+              // genuinely offsetting open bills (สุทธิ 0, see the gross line).
               const reverseNet = recipient.reverseNetMinor || 0;
               const reverseGross = recipient.reverseGrossMinor || 0;
               const headlineKind = recipientHeadlineKind(recipient);
@@ -11018,13 +11022,18 @@ async function renderSettlement(params) {
               const pendingLine = pairPendingTotal > 0
                 ? `<small class="tx-pending-line">${icon('hourglass', 'w-3.5 h-3.5')} ${th('รอแอดมินตรวจสอบ', 'Awaiting admin review')} ${money(pairPendingTotal)}</small>`
                 : '';
+              // All of this payer's bills are paid (stamp above) but the pair
+              // flipped — say plainly how much the other side must send back.
+              const reverseLine = headlineKind === 'allPaid' && reverseNet > 0
+                ? `<small class="tx-gross-line">${escapeHtml(th(`${to.displayName || 'อีกฝ่าย'} ต้องโอนคืน`, `${to.displayName || 'They'} owe back`))} ${money(reverseNet)}</small>`
+                : '';
               return `<div class="tx-row tx-recipient-row" data-tx-recipient="${escapeHtml(recipient.to)}" data-tx-net="${recipient.netMinor}">
                 <div class="tx-recipient-head">
                   <button type="button" class="tx-person-link tx-recipient-person" data-settle-person="${escapeHtml(recipient.to)}" aria-label="${escapeHtml(th(`ดูรายการค่าใช้จ่ายของ ${to.displayName || 'สมาชิก'}`, `View expenses for ${to.displayName || 'member'}`))}">
                     <span class="avatar" style="${avatarStyle(to.color)};width:28px;height:28px;font-size:12px;">${to.photoURL ? `<img decoding="async" src="${escapeHtml(to.photoURL)}" class="w-full h-full rounded-full object-cover" alt="">` : escapeHtml(getInitials(to.displayName || ''))}</span>
                     <span class="min-w-0"><small>${th('โอนให้','Pay to')}</small><b class="block truncate">${escapeHtml(to.displayName || th('สมาชิก','Member'))}</b></span>
                   </button>
-                  <div class="tx-recipient-amount">${headline}${grossLine}${pendingLine}</div>
+                  <div class="tx-recipient-amount">${headline}${grossLine}${reverseLine}${pendingLine}</div>
                   <div class="tx-row-actions no-export">
                   ${canPay && recipient.netMinor > 0 ? `<button class="btn btn-secondary btn-sm no-export" type="button" data-settle-pay data-settle-from="${escapeHtml(group.from)}" data-settle-to="${escapeHtml(recipient.to)}" data-settle-amount="${recipient.netMinor}">${th('จ่ายแล้ว', 'Mark paid')}</button>` : ''}
                   </div>

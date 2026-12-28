@@ -43,6 +43,9 @@ const txnOf = (txns, from, to) => txns.find(t => t.from === from && t.to === to)
 // amount in the column — never negative, and with no reverse explainer line).
 function headlineKind(r) {
   if (r.netMinor > 0) return 'amount';
+  // This direction's bills all settled + something paid → stamp, even when
+  // the pair flipped (reverse debt stays in the row's reverse fields).
+  if (r.grossMinor <= 0 && r.paidMinor > 0) return 'paid-all';
   if (r.grossMinor <= 0 && r.reverseNetMinor > 0) return 'reverse-amount';
   if (r.paidMinor > 0 && r.grossMinor <= 0 && r.reverseGrossMinor <= 0) return 'paid-all';
   return 'net0';
@@ -71,8 +74,8 @@ function assertSettlementInvariants({ balances, transactions, ledger }, groups, 
       eq(r.reverseNetMinor, Math.max(0, txnOf(transactions, r.to, g.from) - txnOf(transactions, g.from, r.to)), `${at} reverse net`);
       eq(r.signedNetMinor, r.netMinor - r.reverseNetMinor, `${at} signed net`);
       if (headlineKind(r) === 'paid-all') {
-        assert(r.reverseGrossMinor <= 0 && r.reverseNetMinor <= 0,
-          `${at}: "all paid" while a reverse debt is still open (reverseGross=${r.reverseGrossMinor}, reverseNet=${r.reverseNetMinor})`);
+        assert(r.grossMinor <= 0 && (r.paidMinor > 0 || r.reversePaidMinor > 0),
+          `${at}: "all paid" stamped without this direction being settled (gross=${r.grossMinor}, paid=${r.paidMinor}, reversePaid=${r.reversePaidMinor})`);
       }
     }
   }
@@ -95,7 +98,7 @@ export function testScreenshot1EkkapobRossukonGalaReverseDebtIsShown() {
   const ekRos = rowOf(groups, 'ek', 'ros');
   eq([ekRos.grossMinor, ekRos.netMinor, ekRos.paidMinor, ekRos.reverseGrossMinor, ekRos.reversePaidMinor, ekRos.reverseNetMinor, ekRos.signedNetMinor],
     [0, 0, 45000, 78105, 0, 78105, -78105], 'ek→ros row carries the reverse GALA debt');
-  eq(headlineKind(ekRos), 'reverse-amount', 'ek→ros headline is the positive reverse amount ฿781.05, not "all paid"');
+  eq(headlineKind(ekRos), 'paid-all', 'ek→ros stamps all-paid (its own bills are paid); the ฿781.05 reverse debt stays in the row fields');
   const rosEk = rowOf(groups, 'ros', 'ek');
   eq([rosEk.netMinor, rosEk.grossMinor, rosEk.reverseGrossMinor, rosEk.reversePaidMinor, rosEk.signedNetMinor],
     [78105, 78105, 0, 45000, 78105], 'ros→ek row');
@@ -115,7 +118,7 @@ export function testScreenshot2ThinidaRossukonLicenceReverseDebtIsShown() {
   const thiRos = rowOf(groups, 'thi', 'ros');
   eq([thiRos.grossMinor, thiRos.netMinor, thiRos.paidMinor, thiRos.reverseGrossMinor, thiRos.reverseNetMinor, thiRos.signedNetMinor],
     [0, 0, 60000, 11500, 11500, -11500], 'thi→ros row carries the reverse licence debt');
-  eq(headlineKind(thiRos), 'reverse-amount', 'thi→ros headline is the positive reverse amount ฿115.00, not "all paid"');
+  eq(headlineKind(thiRos), 'paid-all', 'thi→ros stamps all-paid (its own bills are paid); the ฿115.00 reverse debt stays in the row fields');
   assertSettlementInvariants(res, groups, 'screenshot2');
 }
 
@@ -149,10 +152,10 @@ export function testBothScreenshotsCombinedEveryMemberReconciles() {
   eq(groups.find(g => g.from === 'thi').totalMinor, 634817, 'Thinida total to send ฿6,348.17');
   eq(groups.find(g => g.from === 'ros').totalMinor, 89605, 'Rossukon total to send 781.05+115.00');
   eq([rowOf(groups, 'ek', 'ton').grossMinor, rowOf(groups, 'ek', 'ton').reverseGrossMinor], [541888, 78105], 'ek→ton gross/reverse');
-  eq(headlineKind(rowOf(groups, 'ek', 'ros')), 'reverse-amount', 'ek→ros no longer claims all-paid');
-  eq(headlineKind(rowOf(groups, 'thi', 'ros')), 'reverse-amount', 'thi→ros no longer claims all-paid');
+  eq(headlineKind(rowOf(groups, 'ek', 'ros')), 'paid-all', 'ek→ros stamps all-paid (its own bills are paid)');
+  eq(headlineKind(rowOf(groups, 'thi', 'ros')), 'paid-all', 'thi→ros stamps all-paid (its own bills are paid)');
   const paidAllRows = groups.flatMap(g => g.recipients.filter(r => headlineKind(r) === 'paid-all'));
-  eq(paidAllRows.length, 0, 'no row may claim all-paid while its reverse bills are open');
+  eq(paidAllRows.length, 2, 'only the two rows whose own bills are fully paid stamp all-paid');
   assertSettlementInvariants(res, groups, 'combined');
 }
 
@@ -507,4 +510,39 @@ export function testPendingPaymentsDoNotMoveBalances() {
   eq(pendingPlainMinorByPair([pendingItem, pendingPlain]).get(JSON.stringify(['anu', 'than'])), 11500, 'plain pair map');
   eq(pendingMinorByPair([pendingItem, pendingPlain]).get(JSON.stringify(['anu', 'than'])), 23000, 'pair total sums both kinds');
   eq(pendingMinorByPair([approvedPlain]).size, 0, 'approved excluded from pending maps');
+}
+
+
+// 2026-12-28 screenshot: Nattaya's bill to Rossukon shows จ่ายแล้ว but her row
+// carried no จ่ายแล้วทั้งหมด stamp (it showed the ฿300.00 reverse amount as
+// the headline) while other fully-paid rows stamped. The stamp describes THIS
+// direction's bills: all paid here → stamp, even when the pair flipped; the
+// amount owed back rides on the row's reverse fields (UI sub-line) and the
+// opposite group, so no money is hidden.
+export function testFullyPaidDirectionStampsAllPaidEvenWhenPairFlipped() {
+  const members = membersOf('nat', 'ros');
+  const billFwd = bill('shirt', 'เสื้อลองจอน จากเกาหลี', 'ros', 'nat', 30000); // nat→ros 300
+  const billRev = bill('rev', 'reverse bill', 'nat', 'ros', 30000);          // ros→nat 300
+  const item300 = itemTransfer('t1', 'nat', 'ros', 30000, 'shirt');
+  const plain300 = { id: 't2', fromId: 'nat', toId: 'ros', amountMinor: 30000, expenseIds: [], expenseItems: [] };
+  const row = (expenses, transfers) => {
+    const { ledger, transactions } = calculateSettlement(expenses, members, transfers);
+    return rowOf(groupOpenDebtsByPayer(ledger, transactions), 'nat', 'ros');
+  };
+
+  // Double-recorded pair (item + plain for the same bill): flipped, but
+  // nat's own bills are all paid.
+  let r = row([billFwd], [item300, plain300]);
+  eq([r.grossMinor, r.paidMinor, r.reverseNetMinor, r.signedNetMinor], [0, 30000, 30000, -30000], 'double-recorded fields');
+  eq(recipientHeadlineKind(r), 'allPaid', 'double-recorded pair still stamps');
+
+  // Reverse bill still open the other way: same stamp, reverse fields intact.
+  r = row([billFwd, billRev], [item300]);
+  eq([r.grossMinor, r.paidMinor, r.reverseGrossMinor, r.reverseNetMinor], [0, 30000, 30000, 30000], 'reverse-open fields');
+  eq(recipientHeadlineKind(r), 'allPaid', 'reverse-open pair still stamps this direction');
+
+  // Partly paid this direction: no stamp — the flipped amount headlines.
+  r = row([billFwd, billRev], [itemTransfer('t0', 'nat', 'ros', 10000, 'shirt')]);
+  eq([r.grossMinor, r.paidMinor, r.reverseNetMinor, r.signedNetMinor], [20000, 10000, 10000, -10000], 'partly-paid flipped fields');
+  eq(recipientHeadlineKind(r), 'reverse', 'partly paid + flipped shows reverse amount, no stamp');
 }
