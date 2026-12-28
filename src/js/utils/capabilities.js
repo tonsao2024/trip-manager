@@ -28,16 +28,22 @@ export function withCapabilities(perms) {
   const canEditItinerary = !isViewer && (p.isAdmin || flag('canEditItinerary', true));
   const canEditExpense = !isViewer && (p.isAdmin || flag('canEditExpense', true));
   const canManageMembers = !isViewer && (p.isAdmin || flag('canManageMembers', false));
+  // Approving a change to a paid (locked) record is a trip-admin-only power —
+  // a delegated `canManageMembers` co-admin cannot unlock paid money. This
+  // mirrors `isTripAdmin` in firestore.rules.
+  const canApprovePaidUnlocks = !isViewer && !!p.isAdmin;
   const caps = {
     canEditItinerary,
     canEditExpense,
     canManageMembers,
+    canApprovePaidUnlocks,
     isViewer,
     readOnly: !canEditItinerary && !canEditExpense,
     can(what) {
       if (what === 'itinerary' || what === 'plan') return canEditItinerary;
       if (what === 'expense' || what === 'expenses' || what === 'money') return canEditExpense;
       if (what === 'members') return canManageMembers;
+      if (what === 'paidUnlock' || what === 'approvePaid') return canApprovePaidUnlocks;
       if (what === 'settings') return !!p.isAdmin;
       return false;
     }

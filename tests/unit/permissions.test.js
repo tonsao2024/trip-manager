@@ -96,3 +96,21 @@ export function testCapabilityQuestionsAndAdminOverride() {
     permissions: { canEditItinerary: false, canEditExpense: false } });
   assert(adminFalse.canEditItinerary && adminFalse.canEditExpense, 'an admin is not blocked by a member switch');
 }
+
+export function testOnlyTripAdminsApprovePaidUnlocks() {
+  const boss = admin('trip_admin');
+  if (!boss.canApprovePaidUnlocks || !boss.can('paidUnlock')) {
+    throw new Error('trip admin may approve paid-item unlocks');
+  }
+  const superAdmin = admin('super_admin');
+  if (!superAdmin.canApprovePaidUnlocks) throw new Error('super admin may approve paid-item unlocks');
+  // A delegated member-manager (co-admin for people) may NOT unlock paid money.
+  const coAdmin = member({ canEditItinerary: true, canEditExpense: true, canManageMembers: true });
+  if (coAdmin.canApprovePaidUnlocks || coAdmin.can('paidUnlock')) {
+    throw new Error('canManageMembers co-admin must not approve paid unlocks');
+  }
+  const plain = member({ canEditItinerary: true, canEditExpense: true, canManageMembers: false });
+  if (plain.canApprovePaidUnlocks) throw new Error('plain member must not approve paid unlocks');
+  const viewer = member({ canEditItinerary: true, canEditExpense: true, canManageMembers: true }, 'viewer');
+  if (viewer.canApprovePaidUnlocks) throw new Error('viewer must not approve paid unlocks');
+}

@@ -103,6 +103,34 @@ service cloud.firestore {
         && (isTripAdmin(tripId) || !hasMemberDoc(tripId) || permissionOn(tripId, 'canEditExpense'));
     }
 
+    // --- Paid-record locks + admin-approved unlocks (docs/PERMISSIONS.md §9) ----
+    // Marking a bill share paid writes trips/{id}/paidLocks/{expenseId} in the
+    // same transaction (settlement/transfers.js). A locked expense may then
+    // only be edited/deleted, and a recorded transfer only undone, when the
+    // matching deterministic unlock slot is `approved` by a trip admin:
+    //   paidUnlocks/expense__{expenseId}__{edit|delete}
+    //   paidUnlocks/transfer__{transferId}__undo
+    // The slot is spent by its requester (or an admin); members file the
+    // request, admins decide. Short-circuit order matters: the lock is probed
+    // first so the common unlocked write pays one extra exists() only.
+    function expensePaidGate(tripId, expenseId, action) {
+      let lockPath = /databases/$(database)/documents/trips/$(tripId)/paidLocks/$(expenseId);
+      let unlockId = 'expense__' + expenseId + '__' + action;
+      let unlockPath = /databases/$(database)/documents/trips/$(tripId)/paidUnlocks/$(unlockId);
+      return !exists(lockPath)
+        || (exists(unlockPath)
+          && get(unlockPath).data.get('status', '') == 'approved'
+          && (get(unlockPath).data.get('requestedBy', '') == request.auth.uid || isTripAdmin(tripId)));
+    }
+
+    function transferPaidGate(tripId, transferId) {
+      let unlockId = 'transfer__' + transferId + '__undo';
+      let unlockPath = /databases/$(database)/documents/trips/$(tripId)/paidUnlocks/$(unlockId);
+      return exists(unlockPath)
+        && get(unlockPath).data.get('status', '') == 'approved'
+        && (get(unlockPath).data.get('requestedBy', '') == request.auth.uid || isTripAdmin(tripId));
+    }
+
     /** A member the admin trusted with สิทธิ์ “จัดการสมาชิก” (co-admin for people). */
     function canManageMembers(tripId) {
       return isTripAdmin(tripId)
@@ -535,14 +563,19 @@ service cloud.firestore {
         allow create, update, delete: if canEditItinerary(tripId);
       }
 
-      // Expenses - the money editor follows สิทธิ์ “แก้ไขค่าใช้จ่าย”
+      // Expenses - the money editor follows สิทธิ์ “แก้ไขค่าใช้จ่าย”. Once a
+      // transfer names the expense (recorded paid), the paid lock also gates
+      // update/delete behind an admin-approved unlock; line items follow the
+      // delete gate (written at creation, removed on approved delete).
       match /expenses/{expenseId} {
         allow read: if isTripMember(tripId);
-        allow create, update, delete: if canEditExpense(tripId);
+        allow create: if canEditExpense(tripId);
+        allow update: if canEditExpense(tripId) && expensePaidGate(tripId, expenseId, 'edit');
+        allow delete: if canEditExpense(tripId) && expensePaidGate(tripId, expenseId, 'delete');
 
         match /lineItems/{lineItemId} {
           allow read: if isTripMember(tripId);
-          allow write: if canEditExpense(tripId);
+          allow write: if canEditExpense(tripId) && expensePaidGate(tripId, expenseId, 'delete');
         }
       }
 
@@ -663,6 +696,11 @@ service cloud.firestore {
 
       // Money sent between members to settle up (“จ่ายแล้ว”). A record is written
       // once and can be undone, never edited, so the settlement history stays honest.
+      // Undoing one now also needs the admin-approved unlock (transferPaidGate).
+      // Payment approval: a non-admin member's record starts `pending` and only
+      // counts — locking its bills — once a trip admin reviews it to `approved`
+      // through the guarded review write below; an admin's own record starts
+      // `approved`. Documents without the field are legacy and read as approved.
       match /transfers/{transferId} {
         allow read: if isTripMember(tripId);
         // Only the same atomic write that bumps the guard may write this record.
@@ -672,9 +710,144 @@ service cloud.firestore {
         }
         allow create: if canEditExpense(tripId)
           && request.resource.data.amountMinor is int && request.resource.data.amountMinor > 0
-          && request.resource.data.fromId != request.resource.data.toId && guardedTransfer('create');
-        allow delete: if canEditExpense(tripId) && guardedTransfer('delete');
-        allow update: if false;
+          && request.resource.data.fromId != request.resource.data.toId
+          && request.resource.data.get('approvalStatus', '')
+              == (isTripAdmin(tripId) ? 'approved' : 'pending')
+          && guardedTransfer('create');
+        allow delete: if canEditExpense(tripId) && guardedTransfer('delete')
+          && (transferPaidGate(tripId, transferId)
+            || (resource.data.get('approvalStatus', 'approved') == 'pending'
+                && (isTripAdmin(tripId) || request.auth.uid == resource.data.get('createdBy', '')))
+            || (resource.data.get('approvalStatus', '') == 'rejected' && isTripAdmin(tripId)));
+        // The one update a transfer may ever take: a trip admin deciding a
+        // pending record through the guarded write, touching nothing else —
+        // amount, parties and bills can never change after recording.
+        allow update: if isTripAdmin(tripId)
+          && resource.data.get('approvalStatus', 'approved') == 'pending'
+          && request.resource.data.get('approvalStatus', '') in ['approved', 'rejected']
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['approvalStatus', 'reviewedBy', 'reviewedAt', 'updatedAt'])
+          && guardedTransfer('review');
+      }
+
+      // One lock per expense a recorded transfer names. Written only together
+      // with that transfer (recordTransfer's transaction, verified through the
+      // guard), when a trip admin approves a pending transfer (reviewTransfer,
+      // the naming transfer already exists), or backfilled from an existing
+      // naming transfer; removed only
+      // when a transfer undo commits, the expense is deleted under an approved
+      // unlock, or the whole trip is deleted.
+      match /paidLocks/{expenseId} {
+        allow read: if isTripMember(tripId);
+
+        function namingTransferAfter(transferId) {
+          let tid = (transferId == null || transferId == '') ? 'none' : transferId;
+          let tp = /databases/$(database)/documents/trips/$(tripId)/transfers/$(tid);
+          return existsAfter(tp) && getAfter(tp).data.get('expenseIds', []).hasAny([expenseId]);
+        }
+        function namingTransferNow(transferId) {
+          let tid = (transferId == null || transferId == '') ? 'none' : transferId;
+          let tp = /databases/$(database)/documents/trips/$(tripId)/transfers/$(tid);
+          return exists(tp) && get(tp).data.get('expenseIds', []).hasAny([expenseId]);
+        }
+        function guardCreatesNamingTransfer() {
+          let gp = /databases/$(database)/documents/trips/$(tripId)/settlements/_transferGuard;
+          let g = getAfter(gp);
+          return existsAfter(gp) && g.data.get('operation', '') == 'create'
+            && namingTransferAfter(g.data.get('transferId', ''));
+        }
+        function guardDeletesAnyTransfer() {
+          let gp = /databases/$(database)/documents/trips/$(tripId)/settlements/_transferGuard;
+          let g = getAfter(gp);
+          let tidRaw = g.data.get('transferId', '');
+          let tid = (tidRaw == null || tidRaw == '') ? 'none' : tidRaw;
+          let tp = /databases/$(database)/documents/trips/$(tripId)/transfers/$(tid);
+          return existsAfter(gp) && g.data.get('operation', '') == 'delete' && !existsAfter(tp);
+        }
+        allow create: if canEditExpense(tripId)
+          && request.resource.data.get('expenseId', '') == expenseId
+          && request.resource.data.get('transferId', '') is string
+          && request.resource.data.get('transferId', '') != ''
+          && (namingTransferNow(request.resource.data.get('transferId', '')) || guardCreatesNamingTransfer());
+        allow update: if canEditExpense(tripId)
+          && request.resource.data.get('expenseId', '') == expenseId
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['transferId', 'lockedBy', 'lockedAt'])
+          && guardCreatesNamingTransfer();
+        allow delete: if (canEditExpense(tripId)
+              && (guardDeletesAnyTransfer()
+                || !existsAfter(/databases/$(database)/documents/trips/$(tripId)/expenses/$(expenseId))))
+            || (isTripAdmin(tripId)
+              && !existsAfter(/databases/$(database)/documents/trips/$(tripId)));
+      }
+
+      // Admin-approval slots for locked paid items (one per target + action).
+      // Members file `pending` requests; only trip admins approve/reject or
+      // close an unused approval; the requester (or an admin) consumes it.
+      match /paidUnlocks/{unlockId} {
+        allow read: if isTripMember(tripId);
+
+        function unlockMatchesId(data) {
+          return (data.get('kind', '') == 'expense'
+              && unlockId == 'expense__' + data.get('expenseId', '') + '__' + data.get('action', '')
+              && data.get('action', '') in ['edit', 'delete'])
+            || (data.get('kind', '') == 'transfer'
+              && unlockId == 'transfer__' + data.get('transferId', '') + '__undo'
+              && data.get('action', '') == 'undo');
+        }
+        function validUnlockFields(data) {
+          return data.keys().hasOnly(['unlockId', 'kind', 'action', 'expenseId', 'transferId', 'title', 'amountMinor', 'currency', 'reason', 'status', 'requestedBy', 'requestedByName', 'approvedBy', 'approvedByName', 'approvedAt', 'decidedBy', 'decidedByName', 'decidedAt', 'consumedBy', 'consumedAt', 'createdAt', 'updatedAt'])
+            && data.get('unlockId', '') == unlockId
+            && data.get('title', '') is string && data.get('title', '').size() <= 180
+            && data.get('reason', '') is string && data.get('reason', '').size() <= 500
+            && data.get('requestedByName', '') is string && data.get('requestedByName', '').size() <= 120
+            && data.get('amountMinor', 0) is int && data.get('amountMinor', 0) >= 0
+            && (data.get('currency', null) == null || data.get('currency', null) is string);
+        }
+        function unlockTargetLocked(data) {
+          let expenseKey = data.get('expenseId', null) == null ? 'none' : data.get('expenseId', 'none');
+          let transferKey = data.get('transferId', null) == null ? 'none' : data.get('transferId', 'none');
+          let lockPath = /databases/$(database)/documents/trips/$(tripId)/paidLocks/$(expenseKey);
+          let transferPath = /databases/$(database)/documents/trips/$(tripId)/transfers/$(transferKey);
+          return (data.get('kind', '') == 'expense' && data.get('expenseId', '') != '' && exists(lockPath))
+            || (data.get('kind', '') == 'transfer' && data.get('transferId', '') != '' && exists(transferPath));
+        }
+        allow create: if canEditExpense(tripId)
+          && request.resource.data.get('status', '') == 'pending'
+          && request.resource.data.get('requestedBy', '') == request.auth.uid
+          && request.resource.data.get('approvedBy', null) == null
+          && request.resource.data.get('consumedBy', null) == null
+          && unlockMatchesId(request.resource.data)
+          && validUnlockFields(request.resource.data)
+          && unlockTargetLocked(request.resource.data);
+        allow update: if
+            (isTripAdmin(tripId)
+              && resource.data.get('status', '') == 'pending'
+              && request.resource.data.get('status', '') in ['approved', 'rejected']
+              && request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['status', 'approvedBy', 'approvedByName', 'approvedAt', 'decidedBy', 'decidedByName', 'decidedAt', 'updatedAt'])
+              && request.resource.data.get('decidedBy', '') == request.auth.uid
+              && (request.resource.data.get('status', '') == 'rejected'
+                || request.resource.data.get('approvedBy', '') == request.auth.uid))
+          || (isTripAdmin(tripId)
+              && resource.data.get('status', '') == 'approved'
+              && request.resource.data.get('status', '') == 'revoked'
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']))
+          || (resource.data.get('status', '') == 'approved'
+              && request.resource.data.get('status', '') == 'consumed'
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'consumedBy', 'consumedAt', 'updatedAt'])
+              && request.resource.data.get('consumedBy', '') == request.auth.uid
+              && (resource.data.get('requestedBy', '') == request.auth.uid || isTripAdmin(tripId)))
+          || (canEditExpense(tripId)
+              && resource.data.get('status', '') in ['rejected', 'consumed', 'revoked']
+              && request.resource.data.get('status', '') == 'pending'
+              && request.resource.data.get('requestedBy', '') == request.auth.uid
+              && request.resource.data.get('approvedBy', null) == null
+              && request.resource.data.get('consumedBy', null) == null
+              && unlockMatchesId(request.resource.data)
+              && validUnlockFields(request.resource.data)
+              && unlockTargetLocked(request.resource.data));
+        allow delete: if isTripAdmin(tripId)
+          && !existsAfter(/databases/$(database)/documents/trips/$(tripId));
       }
 
       // Comments attached to an expense

@@ -379,6 +379,67 @@ export async function ensureDailySummary(tripId, { expenses = [], members = [], 
   return written ? { id: written, created: true, summary } : null;
 }
 
+/** A member asked to change a locked (paid) item — the trip admins must approve it. */
+export async function notifyPaidUnlockRequested(tripId, { unlock = {}, author = {}, lang = 'th' } = {}) {
+  if (!db || !tripId || !unlock) return null;
+  const prefs = readNotifyPrefs();
+  if (!prefs.enabled) return null;
+  try {
+    const recipients = await recipientIds(tripId, { exclude: [author.id] });
+    if (!recipients.length) return null;
+    const what = unlock.action === 'delete'
+      ? (lang === 'th' ? 'ลบ' : 'delete')
+      : unlock.action === 'undo'
+        ? (lang === 'th' ? 'ย้อนรายการจ่ายแล้ว' : 'undo a paid record')
+        : (lang === 'th' ? 'แก้ไข' : 'edit');
+    return await publishNotification(tripId, {
+      type: 'settlement',
+      date: dayKeyInZone(),
+      title: lang === 'th' ? 'คำขอปลดล็อกรายการที่จ่ายแล้ว' : 'Approval requested for a paid item',
+      body: lang === 'th'
+        ? `${author.name || 'สมาชิก'} ขออนุมัติ${what} “${unlock.title || 'รายการที่จ่ายแล้ว'}” — กดอนุมัติได้ที่หน้าเคลียร์บิล`
+        : `${author.name || 'A member'} asked to ${what} “${unlock.title || 'a paid item'}” — approve it on the Settlement page`,
+      link: `#/trip/${tripId}/settlement`,
+      recipients,
+      readBy: {},
+      createdBy: author.id || null,
+      createdByName: author.name || ''
+    });
+  } catch (e) {
+    return notifyFailed(e, 'paid-unlock-request', 'write', tripId);
+  }
+}
+
+/** The admin decided a paid-item unlock request — tell the requester. */
+export async function notifyPaidUnlockDecided(tripId, { unlock = {}, approved = false, author = {}, lang = 'th' } = {}) {
+  if (!db || !tripId || !unlock?.requestedBy || unlock.requestedBy === author.id) return null;
+  const prefs = readNotifyPrefs();
+  if (!prefs.enabled) return null;
+  try {
+    return await publishNotification(tripId, {
+      type: 'settlement',
+      date: dayKeyInZone(),
+      title: approved
+        ? (lang === 'th' ? 'แอดมินอนุมัติคำขอแล้ว' : 'Your request was approved')
+        : (lang === 'th' ? 'แอดมินปฏิเสธคำขอ' : 'Your request was declined'),
+      body: approved
+        ? (lang === 'th'
+          ? `อนุมัติให้ดำเนินการกับ “${unlock.title || 'รายการที่จ่ายแล้ว'}” แล้ว — ใช้สิทธิ์ได้ที่รายการนั้น (ครั้งเดียว)`
+          : `You may now act on “${unlock.title || 'the paid item'}” (single use).`)
+        : (lang === 'th'
+          ? `คำขอสำหรับ “${unlock.title || 'รายการที่จ่ายแล้ว'}” ถูกปฏิเสธ รายการยังถูกล็อคต่อไป`
+          : `The request for “${unlock.title || 'the paid item'}” was declined; it stays locked.`),
+      link: `#/trip/${tripId}/settlement`,
+      recipients: [unlock.requestedBy],
+      readBy: {},
+      createdBy: author.id || null,
+      createdByName: author.name || ''
+    });
+  } catch (e) {
+    return notifyFailed(e, 'paid-unlock-decision', 'write', tripId);
+  }
+}
+
 /** “จ่ายแล้ว” — the member who receives the money gets a heads-up. */
 export async function notifyTransferRecorded(tripId, { transfer, memberNameOf = (id) => id, author = {}, lang = 'th' } = {}) {
   if (!db || !tripId || !transfer) return null;
@@ -403,6 +464,72 @@ export async function notifyTransferRecorded(tripId, { transfer, memberNameOf = 
     });
   } catch (e) {
     return notifyFailed(e, 'transfer-ping', 'write', tripId);
+  }
+}
+
+/** A member recorded a payment that stays "รอแอดมินตรวจสอบ" until a trip admin approves it. */
+export async function notifyTransferPending(tripId, { transfer = {}, memberNameOf = (id) => id, author = {}, lang = 'th' } = {}) {
+  if (!db || !tripId || !transfer) return null;
+  const prefs = readNotifyPrefs();
+  if (!prefs.enabled) return null;
+  try {
+    const recipients = await recipientIds(tripId, { exclude: [author.id, transfer.createdBy] });
+    if (!recipients.length) return null;
+    const amount = `฿${(Number(transfer.amountMinor || 0) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const from = memberNameOf(transfer.fromId) || transfer.fromId;
+    const to = memberNameOf(transfer.toId) || transfer.toId;
+    return await publishNotification(tripId, {
+      type: 'settlement',
+      date: dayKeyInZone(),
+      title: lang === 'th' ? `รายการโอน ${amount} รอแอดมินตรวจสอบ` : `Transfer ${amount} awaiting admin review`,
+      body: lang === 'th'
+        ? `${author.name || 'สมาชิก'} บันทึกการโอน ${from} → ${to} — ยังไม่นับเป็นจ่ายแล้วจนกว่าแอดมินจะอนุมัติที่หน้าเคลียร์บิล`
+        : `${author.name || 'A member'} recorded ${from} → ${to} — it does not count as paid until an admin approves it on the Settlement page`,
+      amountMinor: Number(transfer.amountMinor) || 0,
+      currency: 'THB',
+      link: `#/trip/${tripId}/settlement`,
+      recipients,
+      readBy: {},
+      createdBy: author.id || null,
+      createdByName: author.name || ''
+    });
+  } catch (e) {
+    return notifyFailed(e, 'transfer-pending', 'write', tripId);
+  }
+}
+
+/** A trip admin approved or declined a member's pending transfer — tell the recorder. */
+export async function notifyTransferReviewed(tripId, { transfer = {}, approved = false, memberNameOf = (id) => id, author = {}, lang = 'th' } = {}) {
+  if (!db || !tripId || !transfer?.createdBy || transfer.createdBy === author.id) return null;
+  const prefs = readNotifyPrefs();
+  if (!prefs.enabled) return null;
+  try {
+    const amount = `฿${(Number(transfer.amountMinor || 0) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const from = memberNameOf(transfer.fromId) || transfer.fromId;
+    const to = memberNameOf(transfer.toId) || transfer.toId;
+    return await publishNotification(tripId, {
+      type: 'settlement',
+      date: dayKeyInZone(),
+      title: approved
+        ? (lang === 'th' ? `แอดมินอนุมัติรายการโอน ${amount} แล้ว` : `Transfer ${amount} approved`)
+        : (lang === 'th' ? `แอดมินปฏิเสธรายการโอน ${amount}` : `Transfer ${amount} declined`),
+      body: approved
+        ? (lang === 'th'
+          ? `รายการโอน ${from} → ${to} อนุมัติแล้วและนับในยอดเคลียร์บิลแล้ว`
+          : `${from} → ${to} was approved and now counts in the settlement balances`)
+        : (lang === 'th'
+          ? `รายการโอน ${from} → ${to} ถูกปฏิเสธ — ยังไม่ถูกนับเป็นจ่ายแล้ว กรุณาบันทึกใหม่หากจ่ายจริง`
+          : `${from} → ${to} was declined — it does not count as paid; record it again if actually paid`),
+      amountMinor: Number(transfer.amountMinor) || 0,
+      currency: 'THB',
+      link: `#/trip/${tripId}/settlement`,
+      recipients: [transfer.createdBy],
+      readBy: {},
+      createdBy: author.id || null,
+      createdByName: author.name || ''
+    });
+  } catch (e) {
+    return notifyFailed(e, 'transfer-reviewed', 'write', tripId);
   }
 }
 

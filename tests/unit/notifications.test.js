@@ -215,8 +215,21 @@ export function testRulesProtectNotificationsAndPermissions() {
   // permission flags are enforced (v30)
   has(/function canEditExpense\(tripId\)/, 'canEditExpense helper');
   has(/function canEditItinerary\(tripId\)/, 'canEditItinerary helper');
-  has(/match \/expenses\/\{expenseId\} \{ allow read: if isTripMember\(tripId\); allow create, update, delete: if canEditExpense\(tripId\);/,
-    'expenses follow แก้ไขค่าใช้จ่าย');
+  has(/match \/expenses\/\{expenseId\} \{ allow read: if isTripMember\(tripId\); allow create: if canEditExpense\(tripId\); allow update: if canEditExpense\(tripId\) && expensePaidGate\(tripId, expenseId, 'edit'\); allow delete: if canEditExpense\(tripId\) && expensePaidGate\(tripId, expenseId, 'delete'\);/,
+    'expenses follow แก้ไขค่าใช้จ่าย, and paid ones also follow the paid lock');
+  // paid-record lock + admin approval (see PERMISSIONS.md §9)
+  has(/function expensePaidGate\(tripId, expenseId, action\)/, 'paid expense gate helper');
+  has(/function transferPaidGate\(tripId, transferId\)/, 'paid transfer gate helper');
+  has(/match \/paidLocks\/\{expenseId\} \{ allow read: if isTripMember\(tripId\);/, 'paid locks exist');
+  has(/match \/paidUnlocks\/\{unlockId\} \{ allow read: if isTripMember\(tripId\);/, 'paid unlocks exist');
+  has(/allow delete: if canEditExpense\(tripId\) && guardedTransfer\('delete'\) && \(transferPaidGate\(tripId, transferId\)/,
+    'an approved paid transfer can only be undone under an approved unlock');
+  has(/request\.resource\.data\.get\('approvalStatus', ''\) == \(isTripAdmin\(tripId\) \? 'approved' : 'pending'\)/,
+    'a member\'s recorded payment starts pending admin review; an admin\'s starts approved');
+  has(/allow update: if isTripAdmin\(tripId\) && resource\.data\.get\('approvalStatus', 'approved'\) == 'pending' && request\.resource\.data\.get\('approvalStatus', ''\) in \['approved', 'rejected'\]/,
+    'only a trip admin may review a pending transfer, and only through the guarded write');
+  has(/request\.resource\.data\.get\('requestedBy', ''\) == request\.auth\.uid/, 'unlock requests are signed by the requester');
+  has(/resource\.data\.get\('status', ''\) in \['approved', 'rejected'\]/, 'only admins decide pending unlocks');
   has(/match \/itineraryItems\/\{itemId\} \{ allow read: if isTripMember\(tripId\); allow create, update, delete: if canEditItinerary\(tripId\);/,
     'the plan follows แก้ไขแผนการเดินทาง');
   has(/memberRole\(tripId\) != 'viewer'/, 'the viewer role is read-only');

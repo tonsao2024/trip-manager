@@ -37,7 +37,7 @@ A member document carries a `permissions` map, edited in **สมาชิก �
 | Switch | ไทย (บนฟอร์ม) | Opens |
 | --- | --- | --- |
 | `canEditItinerary` | แก้ไขแผนการเดินทาง | days, `itineraryItems`, sticky `notes` |
-| `canEditExpense` | แก้ไขค่าใช้จ่าย | `expenses` (+ `lineItems`), `settlements` (+ `payments`), `categories`, `cards`, `exchangeRates`, `transfers` |
+| `canEditExpense` | แก้ไขค่าใช้จ่าย | `expenses` (+ `lineItems`), `settlements` (+ `payments`), `categories`, `cards`, `exchangeRates`, `transfers` (รายการที่จ่ายแล้วดู §9) |
 | `canManageMembers` | จัดการสมาชิก | member list, join requests, member PINs, and shared dashboard order/visibility |
 
 Defaults written by `buildMemberDoc()`: `canEditItinerary: true`, `canEditExpense: true`,
@@ -248,3 +248,112 @@ Deployment is plan-dependent and must follow the rollout in [`docs/DEPLOY.md`](D
   intentionally incompatible with the server-only credential rules.
 
 The in-app notification feed and GitHub Actions Web Push path do not require Cloud Functions.
+
+
+## 9) ล็อครายการที่จ่ายแล้ว + แอดมินอนุมัติก่อนแก้/ลบ/ย้อน (เคลียร์บิล)
+
+เพื่อความปลอดภัยของธุรกรรม: เมื่อกด **“จ่ายแล้ว”** ในหน้าเคลียร์บิลแล้ว รายการค่าใช้จ่ายที่การโอนนั้นชำระ
+จะ **ถูกล็อคทันที** — แก้ไข ลบ (รวม void) หรือย้อนรายการโอน (undo) ไม่ได้อีก จนกว่าจะมี
+**ผู้ดูแลทริป (trip admin / super admin) กดอนุมัติ** คำขอให้ดำเนินการกับรายการนั้นก่อน
+ใช้กับ**ทุกรายการค่าใช้จ่าย**ที่ถูกบันทึกว่าจ่ายแล้ว (transfer ที่ระบุ `expenseIds`) และกับการย้อน
+**ทุก**รายการโอนที่บันทึกว่าจ่ายแล้ว (รวมยอดสุทธิแบบไม่มีบิลกำกับ)
+
+### 9.1 ข้อมูลที่เก็บ
+
+| เอกสาร | เขียนเมื่อ | เนื้อหา |
+| --- | --- | --- |
+| `trips/{id}/paidLocks/{expenseId}` | ในทรานแซคชันเดียวกับที่บันทึก transfer (`recordTransfer`) หรือตอนแอดมินอนุมัติ transfer ที่รอตรวจ (`reviewTransfer`, ดู §9.7) | `{ expenseId, transferId, lockedBy, lockedAt }` — มีเอกสารนี้ = รายการถูกล็อค |
+| `trips/{id}/paidUnlocks/{unlockId}` | สมาชิกส่งคำขอ / แอดมินตัดสิน | ช่องคำขอ 1 ช่องต่อ (เป้าหมาย + การกระทำ): `expense__{expenseId}__edit`, `expense__{expenseId}__delete`, `transfer__{transferId}__undo` พร้อม `kind/action/title/amountMinor/reason/requestedBy/status/approvedBy/decidedBy/consumedBy` และเวลา |
+
+สถานะของช่องคำขอ: `pending → approved/rejected → consumed` (ใช้สิทธิ์แล้ว) หรือ
+`approved → revoked` (แอดมินปิดสิทธิ์ที่ยังไม่ใช้) · ช่องที่ปิดแล้ว (rejected/consumed/revoked)
+ส่งคำขอใหม่ได้ — ช่องที่ยัง pending/approved ส่งซ้ำไม่ได้ (กันคำขอซ้ำและกันใช้สิทธิ์ของคนอื่น)
+
+### 9.2 ใครทำอะไรได้
+
+| การกระทำ | สมาชิกทั่วไป (`canEditExpense`) | ผู้ดูแลทริป |
+| --- | --- | --- |
+| แก้ไข/ลบรายการที่จ่ายแล้ว | ทำตรง ๆ ไม่ได้ → ถูกเชิญให้**ส่งคำขออนุมัติ** (ใส่เหตุผลได้) | กดดำเนินการ → ยืนยัน 2 ชั้น → ระบบบันทึกคำขอ+อนุมัติของแอดมินเอง (self-approval) แล้วทำต่อ |
+| ย้อนรายการโอนที่จ่ายแล้ว | เหมือนกัน (ปุ่มกลายเป็นรูปกุญแจ/“ขอยกเลิก — ต้องแอดมินอนุมัติ”) | เหมือนกัน (อนุมัติเองหลังยืนยัน 2 ชั้น) |
+| อนุมัติ/ปฏิเสธคำขอ | ❌ (รวม co-admin `canManageMembers` — ดู `canApprovePaidUnlocks` ใน `utils/capabilities.js`) | ✅ ที่แผง **“คำขออนุมัติรายการที่จ่ายแล้ว”** บนหน้าเคลียร์บิลและหน้าค่าใช้จ่าย |
+| ใช้สิทธิ์ที่อนุมัติแล้ว | ✅ เฉพาะเจ้าของคำขอ และครั้งเดียว (ใช้จบแล้วช่องปิดเป็น `consumed` รายการกลับถูกล็อค) | ✅ ใช้ของใครก็ได้ (แอดมินเป็นผู้ให้สิทธิ์) + ปิดสิทธิ์ที่ยังไม่ใช้ได้ (revoke) |
+
+จุดตัดสินใน UI: `confirmPaidExpenseMutation` / `confirmPaidTransferUndo` (`src/js/app.js`) →
+`memberPaidUnlockGate` (สมาชิก) / `recordAdminPaidApproval` (แอดมิน) — โมดูลข้อมูลคือ
+`src/js/settlement/paidUnlocks.js`, ตัวตรวจฝั่งค่าใช้จ่ายคือ `assertExpenseMutationAllowed`
+ใน `src/js/expenses/index.js` (อ่านสถานะจากเซิร์ฟเวอร์เสมอ และไม่เชื่อ flag `allowPaidOverride`
+อย่างเดียว — legacy override ต้องเป็น trip admin จริงที่ตรวจจากเอกสารสมาชิก/ทริป)
+
+### 9.3 กฎ Firestore บังคับจริง (ไม่ใช่แค่ UI)
+
+- `expenses/{id}`: `update`/`delete` ต้องผ่าน `expensePaidGate(tripId, expenseId, action)` —
+  ไม่มี `paidLocks/{id}` = ผ่านเลย; มีล็อค = ต้องมี `paidUnlocks/expense__{id}__{action}` สถานะ
+  `approved` และ (`requestedBy == uid` หรือเป็น trip admin) · `lineItems` ใช้ gate แบบ `delete`
+  (เขียนตอนสร้างรายการ/ลบตอนลบรายการ)
+- `transfers/{id}`: `delete` (รายการที่อนุมัติแล้ว) ต้อง `guardedTransfer('delete') && transferPaidGate(...)` เหมือนกัน · เอกสารที่ยัง `pending` ลบได้เฉพาะผู้บันทึกเองหรือ trip admin และเอกสาร `rejected` ลบได้เฉพาะ trip admin (ทั้งคู่ผ่าน guarded write เท่านั้น) · `update` ครั้งเดียวที่อนุญาตได้คือแอดมินตัดสินรายการ `pending` → `approved`/`rejected` ผ่าน guarded write สถานะ `review` แตะได้เฉพาะ `approvalStatus/reviewedBy/reviewedAt/updatedAt` (ดู §9.7)
+- `paidLocks`: สร้างได้เฉพาะพร้อม transfer ที่ระบุ expense นั้นใน write เดียวกัน (ตรวจผ่าน
+  `_transferGuard` + transfer ใน after-state) หรือ backfill จาก transfer ที่มีอยู่แล้ว ·
+  ลบได้เฉพาะตอน undo transfer, ลบ expense ที่อนุมัติแล้ว, หรือลบทริปทั้งใบ
+- `paidUnlocks`: สร้างได้เฉพาะ `pending` โดยเจ้าของคำขอ (`requestedBy == uid`, ชื่อเอกสารต้องตรง
+  กับ `kind/action/expenseId|transferId`, เป้าหมายต้องถูกล็อค/มีอยู่จริง) · ตัดสินได้เฉพาะ admin
+  (เปลี่ยนเฉพาะช่องตัดสินใจ) · consume ได้เฉพาะเจ้าของคำขอหรือ admin หลัง `approved` ·
+  ลบเอกสารได้เฉพาะตอนลบทริป (admin)
+
+### 9.4 รายการเก่าก่อนมีล็อค (backfill)
+
+ค่าใช้จ่ายที่จ่ายไปก่อนฟีเจอร์นี้ไม่มีเอกสารล็อค: ฝั่ง UI จึงยังตรวจจาก `transfers` โดยตรง
+(`isExpenseMarkedPaid`) และคำขอแรกของรายการนั้นจะสร้างล็อคให้ก่อน (`ensureExpensePaidLock`) ·
+นอกจากนี้ `fetchSettlementData(..., { paidUnlocks: true })` (หน้าเคลียร์บิล) เรียก
+`ensurePaidLocks` เพื่อเติมล็อคจาก transfer ที่มีอยู่ให้ครบ — เป็น best-effort:
+สมาชิกที่ไม่มีสิทธิ์แก้ค่าใช้จ่ายเขียนไม่ได้ (แค่เตือนในคอนโซล) แต่ฝั่งกฎจะเริ่มบังคับรายการนั้น
+ทันทีที่ล็อคถูกสร้าง
+
+### 9.5 ลบทริป, การแจ้งเตือน และบันทึกกิจกรรม
+
+- ลบทริป: การลบ transfer แต่ละรายการต้องผ่าน unlock เช่นกัน — `deleteTrip` ทำ self-approval
+  แบบเงียบให้ (ผู้ลบทริปเป็น admin อยู่แล้ว) และล้าง `paidLocks`/`paidUnlocks` ใน batch เดียวกับ
+  การลบเอกสารทริป (กฎ cascade `!existsAfter(trip)`)
+- ส่งคำขอ → แจ้งเตือนทุกคนในทริป (`notifyPaidUnlockRequested`, ลิงก์ไปหน้าเคลียร์บิล) ·
+  แอดมินตัดสิน → แจ้งเจ้าของคำขอ (`notifyPaidUnlockDecided`)
+- ทุกขั้นบันทึกใน activity log: `paidUnlock.request / approve / reject / consume / revoke`,
+  `settlement.undo`
+
+### 9.6 ข้อจำกัดที่ยอมรับ
+
+- การอนุมัติแก้ไข (edit) ปิดสิทธิ์เมื่อ **จบโฟลว์การแก้ในหน้าจอนั้น** (รวมอัปโหลดรูปใบเสร็จ) ไม่ใช่ต่อ write
+  เดียว — ระหว่างนั้นเจ้าของคำขอแก้รายการนั้นได้หลายครั้งตามโฟลว์ แต่ข้ามเป้าหมาย/การกระทำไม่ได้
+  (กฎผูกช่องกับ `expenseId + action + requestedBy`) และแอดมินปิดสิทธิ์ล่วงหน้าได้ตลอด (revoke)
+- ค่าใช้จ่ายยังไม่จ่าย (ไม่อยู่ใน transfer) ไม่ถูกล็อค แม้จะมี transfer ยอดสุทธิ (ไม่มี `expenseIds`)
+  อยู่ — การแก้รายการเหล่านั้นเปลี่ยนยอดสุทธิหลังหักกลบได้เหมือนเดิม (ขอบเขตเดิมของระบบ)
+- รายการ `paidLocks` ของ expense ที่ถูกจ่ายโดย transfer หลายใบ (หลายคู่ผู้จ่าย) จะถูกล็อคไว้จน
+  transfer ทุกใบที่ระบุ expense นั้นถูกยกเลิก
+
+### 9.7 การชำระของสมาชิกต้องรอแอดมินอนุมัติก่อนมีผล (transfer approval)
+
+ยกระดับความปลอดภัยอีกระดับ: การกด **“จ่ายแล้ว”** โดย**ผู้ดูแลทริป**มีผลทันทีเหมือนเดิม แต่ถ้า**สมาชิกทั่วไป**
+เป็นผู้กด ระบบจะบันทึก transfer เป็น `approvalStatus: 'pending'` เท่านั้น — **ยังไม่นับเป็นจ่ายแล้วในยอดคงค้างใด ๆ**
+(ตัดออกจาก `calculateSettlement` / `buildSettlementStatements` / `planTransfer` ผ่าน
+`effectiveTransfers()` ใน `utils/settlement.js`) และ**ยังไม่สร้างล็อค**ให้บิลที่เกี่ยวข้อง
+หน้าเคลียร์บิลจึงขึ้นสถานะสีส้ม **“รอแอดมินตรวจสอบ”** ให้ทุกรายการค่าใช้จ่ายที่การชำระนั้นครอบคลุม
+(บิลที่ระบุใน `expenseItems` หรือทุกบิลเปิดของคู่ผู้จ่ายในกรณีจ่ายยอดสุทธิ) พร้อมส่วน “รอแอดมินตรวจสอบ” ท้ายหน้า
+ให้แอดมินกด**อนุมัติ/ปฏิเสธ** และผู้บันทึกกด**ยกเลิกคำขอ**ได้
+
+- **อนุมัติ** (`reviewTransfer`): รายการมีผลในยอดคงค้างทันที และล็อคบิลที่ระบุในทรานแซคชันเดียวกัน
+  (`approvalStatus: 'approved'` + `paidLocks` ให้ทุก `expenseId`) — จากนี้ไป §9 เดิมบังคับเต็มรูปแบบ
+- **ปฏิเสธ**: เอกสารคงไว้เป็น `approvalStatus: 'rejected'` เพื่อตรวจสอบย้อนหลัง ไม่ถูกนับที่ใดเลย
+- **ยกเลิกคำขอ**: ผู้บันทึกเอง (ขณะยัง `pending`) หรือแอดมินลบเอกสารได้โดยไม่ต้องใช้ช่องอนุมัติปลดล็อค
+  (เพราะรายการยังไม่เคยมีผลและไม่มีล็อคให้ปล่อย)
+- รายการเก่าก่อนมีฟิลด์นี้ (ไม่มี `approvalStatus`) อ่านเป็น `approved` ทั้งหมด — ไม่กระทบยอดเดิม
+
+ฝั่งกฎ (`transfers/{id}`): `create` ต้องมี `approvalStatus == (isTripAdmin ? 'approved' : 'pending')`
+ผ่าน guarded write เท่านั้น — สมาชิกปลอมสถานะอนุมัติเองไม่ได้ · `update` อนุญาตเฉพาะ trip admin
+พลิก `pending → approved/rejected` ผ่าน guarded write (`operation: 'review'`) แตะได้เฉพาะ
+`approvalStatus/reviewedBy/reviewedAt/updatedAt` จำนวนเงิน/คู่โอน/บิลแก้ทีหลังไม่ได้ ·
+แจ้งเตือน: ส่งคำขอ → `notifyTransferPending` (ทุกคนยกเว้นผู้บันทึก) · ตัดสิน → `notifyTransferReviewed`
+(ผู้บันทึก) · activity: `transfer.pending / approve / reject / cancel`
+
+> **ต้อง deploy กฎชุดใหม่ก่อน/พร้อมไฟล์เว็บ:** `firebase deploy --only firestore:rules`
+> ถ้า rules บนเซิร์ฟเวอร์ยังเป็นชุดเก่า การบันทึกการโอนใหม่จะ fail-closed พร้อมข้อความบอกให้ deploy
+> กฎ (กันธุรกรรมที่แก้ภายหลังไม่ได้อยู่นอกระบบล็อค) — ดู `docs/DEPLOY.md`.
+> ตรวจ regression: `npm test` (paid-unlock guard + capabilities), `node --test tests/rules-lint.test.mjs`,
+> และชุด emulator `npm run test:rules` (เคส “locks paid expenses behind admin-approved unlocks”).

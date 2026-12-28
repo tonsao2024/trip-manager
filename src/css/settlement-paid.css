@@ -50,3 +50,20 @@
   #settlement-content .settlement-heading-band { min-height: 32px; padding: 5px 8px; }
   #settlement-content .tx-paid-item > span { flex-wrap: wrap; }
 }
+
+/* Paid-item approval panel (แอดมินอนุมัติการแก้ไขรายการที่จ่ายแล้ว) — shown on
+   both the settlement and expenses pages, so the rules are unscoped. */
+.paid-unlock-panel { border-inline-start: 4px solid #d88920; }
+.paid-unlock-panel .tx-row { align-items: center; }
+@media (max-width: 520px) {
+  .paid-unlock-panel .btn { min-height: 40px; }
+}
+
+/* Member payments awaiting a trip admin's approval — orange until approved
+   (the record only counts as paid once reviewTransfer flips it). */
+#settlement-content .tx-bill-status--pending { color: #b45309; font-weight: 700; }
+#settlement-content .tx-bill-row.is-pending { background: rgba(217, 119, 6, 0.08); border-radius: 8px; }
+#settlement-content .tx-pending-line { display: inline-flex; align-items: center; gap: 4px; color: #b45309; font-weight: 600; }
+#settlement-content .tx-pending-card { border-inline-start: 4px solid #d88920; }
+#settlement-content .tx-row--pending { border: 1px solid #fcd34d; background: rgba(217, 119, 6, 0.05); }
+.badge-pending-review { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
