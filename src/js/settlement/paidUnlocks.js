@@ -79,7 +79,11 @@ export async function ensureExpensePaidLock(tripId, expenseId, userId = null) {
   const existing = await getDocFromServer(ref).catch(() => null);
   if (existing?.exists()) return true;
   const transfersSnap = await getDocsFromServer(collection(db, `trips/${tripId}/transfers`));
-  const naming = transfersSnap.docs.find(d => Array.isArray(d.data().expenseIds) && d.data().expenseIds.includes(expenseId));
+  // Only an approved payment may lock its bills — a `pending` one (member
+  // payment awaiting review) locks them when an admin approves it, and the
+  // rules refuse a lock that names it.
+  const naming = transfersSnap.docs.find(d => transferApprovalOf(d.data()) === 'approved'
+    && Array.isArray(d.data().expenseIds) && d.data().expenseIds.includes(expenseId));
   if (!naming) return false;
   try {
     await setDoc(ref, { expenseId, transferId: naming.id, lockedBy: userId || 'backfill', lockedAt: serverTimestamp() });

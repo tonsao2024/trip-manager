@@ -231,7 +231,12 @@ export async function reviewTransfer(tripId, transferId, { approved = false, use
     });
   } catch (err) {
     if (err?.code === 'permission-denied') {
-      throw new Error('เฉพาะแอดมินผู้ดูแลทริปเท่านั้นที่อนุมัติการโอนได้ — ยังไม่ได้ deploy Firestore Rules ใหม่หรือไม่ / Only trip admins can review transfers — deploy the new Firestore rules if needed');
+      // Two very different causes, same Firestore error: the published rules
+      // are older than this code (a `review` guard write / the paid locks it
+      // creates must be allowed), or this account is not a trip admin as
+      // Firestore sees it (`trips.createdBy` or `members/{uid}.role`), even
+      // though the app offered the buttons.
+      throw new Error('อนุมัติไม่สำเร็จ — Firestore ปฏิเสธการบันทึก (permission-denied) · สาเหตุที่เป็นไปได้: (1) กฎที่เผยแพร่ยังไม่อนุญาตการอนุมัติโอน (ต้อง deploy firestore.rules ล่าสุด — guard operation `review` + paidLocks) หรือ (2) บัญชีนี้ไม่ใช่ผู้ดูแลทริปในฐานข้อมูล (trips.createdBy หรือ members/{uid}.role ต้องเป็น trip_admin) / Firestore denied the approval: deploy the latest firestore.rules (the guard accepts `review` + its paid locks), or this account is not a trip admin in the data');
     }
     throw err;
   }

@@ -586,10 +586,16 @@ service cloud.firestore {
         // document. It only ever moves forward one version at a time, and a
         // transfer may only be written in the same atomic write that bumps it —
         // so a client cannot record a payment without passing the guard.
+        // Every operation the guard may carry must be listed here, or the whole
+        // transaction is denied: `create` (recordTransfer), `delete` (undoing or
+        // cancelling one) and `review` (reviewTransfer — a trip admin approving
+        // or declining a pending payment). `review` is admin-only: the guard
+        // carries the approval, so a member must not be able to publish it.
         function guardFieldsOk() {
           return request.resource.data.keys().hasOnly(['version', 'transferId', 'operation'])
             && request.resource.data.transferId is string
-            && request.resource.data.operation in ['create', 'delete'];
+            && request.resource.data.operation in ['create', 'delete', 'review']
+            && (request.resource.data.operation != 'review' || isTripAdmin(tripId));
         }
         allow create: if settlementId != '_transferGuard'
             ? canEditExpense(tripId)
@@ -740,21 +746,39 @@ service cloud.firestore {
       match /paidLocks/{expenseId} {
         allow read: if isTripMember(tripId);
 
+        // Only a payment that COUNTS may lock a bill: an approved one. A
+        // document without `approvalStatus` is legacy and reads as approved
+        // (same rule as the settlement code). A `pending` payment locks nothing
+        // until a trip admin approves it, a `rejected` one never does.
         function namingTransferAfter(transferId) {
           let tid = (transferId == null || transferId == '') ? 'none' : transferId;
           let tp = /databases/$(database)/documents/trips/$(tripId)/transfers/$(tid);
-          return existsAfter(tp) && getAfter(tp).data.get('expenseIds', []).hasAny([expenseId]);
+          return existsAfter(tp)
+            && getAfter(tp).data.get('expenseIds', []).hasAny([expenseId])
+            && getAfter(tp).data.get('approvalStatus', 'approved') == 'approved';
         }
         function namingTransferNow(transferId) {
           let tid = (transferId == null || transferId == '') ? 'none' : transferId;
           let tp = /databases/$(database)/documents/trips/$(tripId)/transfers/$(tid);
-          return exists(tp) && get(tp).data.get('expenseIds', []).hasAny([expenseId]);
+          return exists(tp)
+            && get(tp).data.get('expenseIds', []).hasAny([expenseId])
+            && get(tp).data.get('approvalStatus', 'approved') == 'approved';
         }
-        function guardCreatesNamingTransfer() {
+        function guardSays(operation) {
           let gp = /databases/$(database)/documents/trips/$(tripId)/settlements/_transferGuard;
           let g = getAfter(gp);
-          return existsAfter(gp) && g.data.get('operation', '') == 'create'
+          return existsAfter(gp) && g.data.get('operation', '') == operation
             && namingTransferAfter(g.data.get('transferId', ''));
+        }
+        function guardCreatesNamingTransfer() {
+          return guardSays('create');
+        }
+        // reviewTransfer: the trip admin flips a pending payment to approved and
+        // writes the same locks an admin-recorded payment writes. Its guard
+        // operation is `review`, so the lock must accept that path too — and
+        // only from a trip admin.
+        function guardReviewsNamingTransfer() {
+          return isTripAdmin(tripId) && guardSays('review');
         }
         function guardDeletesAnyTransfer() {
           let gp = /databases/$(database)/documents/trips/$(tripId)/settlements/_transferGuard;
@@ -768,11 +792,12 @@ service cloud.firestore {
           && request.resource.data.get('expenseId', '') == expenseId
           && request.resource.data.get('transferId', '') is string
           && request.resource.data.get('transferId', '') != ''
-          && (namingTransferNow(request.resource.data.get('transferId', '')) || guardCreatesNamingTransfer());
+          && (namingTransferNow(request.resource.data.get('transferId', ''))
+            || guardCreatesNamingTransfer() || guardReviewsNamingTransfer());
         allow update: if canEditExpense(tripId)
           && request.resource.data.get('expenseId', '') == expenseId
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['transferId', 'lockedBy', 'lockedAt'])
-          && guardCreatesNamingTransfer();
+          && (guardCreatesNamingTransfer() || guardReviewsNamingTransfer());
         allow delete: if (canEditExpense(tripId)
               && (guardDeletesAnyTransfer()
                 || !existsAfter(/databases/$(database)/documents/trips/$(tripId)/expenses/$(expenseId))))
