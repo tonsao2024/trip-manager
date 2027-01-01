@@ -2925,11 +2925,16 @@ console.log('\n▶ v18.2 — สรุปการโอน / โหมดกร
     'settlement: overview cards remain visible outside the collapsible member list');
   check(!!q('#settle-overview .card-summary-grid') || /ยังไม่มีรายการที่ระบุชื่อบัตร/.test(q('#settle-overview')?.textContent || ''),
     'settlement: card-summary area stays visible in the overview');
+  // v48: “สรุปค่าใช้จ่ายแยกตามสมาชิก” starts COLLAPSED (owner request — on an
+  // iPhone the 4-column table pushed the amounts off-screen); the summary cards
+  // stay visible either way.
+  check(q('#settle-overview-details')?.hidden && !!q('#settle-overview .kpi-strip'),
+    'settlement: member breakdown starts collapsed, summary cards always visible');
+  await click('#settle-overview [data-overview-details-toggle]');
+  check(!q('#settle-overview-details')?.hidden, 'settlement: the toggle expands the member details beneath the cards');
   await click('#settle-overview [data-overview-details-toggle]');
   check(q('#settle-overview-details')?.hidden && !!q('#settle-overview .kpi-strip'),
     'settlement: collapsing hides only the member rows, not the summary cards');
-  await click('#settle-overview [data-overview-details-toggle]');
-  check(!q('#settle-overview-details')?.hidden, 'settlement: member details expand beneath the cards');
 
   // v49: the payer's big name folds/unfolds every bill under that payer, and the
   // two separate “ย่อทั้งหมด / ขยายทั้งหมด” buttons are now ONE flipping button.

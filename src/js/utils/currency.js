@@ -214,7 +214,9 @@ export function moneyHtml(minor, currency = 'THB', rate = 0) {
 export function thbPlusLabelHtml(thbMinor, secondaryLabel) {
   const primary = `<span class="money-primary">${formatCurrencyHtml(thbMinor || 0, 'THB')}</span>`;
   if (!secondaryLabel) return primary;
-  return `<span class="money-dual">${primary}<span class="money-eq">≈</span>${origTextChipHtml(secondaryLabel)}</span>`;
+  // “≈” + สกุลเงินตั้งต้นอยู่ในก้อนเดียว (.money-alt) เพื่อให้ตอนแนวนอนไม่พอ
+  // ตัดบรรทัดเป็น “บาท / ≈สกุลเดิม” ไม่ทิ้ง “≈” โดดอยู่ท้ายบรรทัดแรก (iPhone)
+  return `<span class="money-dual">${primary}<span class="money-alt"><span class="money-eq">≈</span>${origTextChipHtml(secondaryLabel)}</span></span>`;
 }
 
 /** Normalize before aggregating: never add yen, cents and satang together.

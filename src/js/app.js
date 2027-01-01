@@ -10248,7 +10248,9 @@ async function renderSettlement(params) {
 
   let state = { expenses: [], members: [], membersMap: {}, statements: [], balances: [], transactions: [], ledger: [], transfers: [], paidUnlocks: [] };
   let view = 'overview';   // ภาพรวมเป็นค่าเริ่มต้น
-  let overviewDetailsExpanded = true;
+  // “สรุปค่าใช้จ่ายแยกตามสมาชิก” ย่อไว้เป็นค่าเริ่มต้น (คำขอของเจ้าของ — บนจอ iPhone
+  // ตาราง 4 คอลัมน์ผลักยอดให้ตัดขอบจอ) กด “แสดงสรุป…” เพื่อขยาย, export ขยายเองอัตโนมัติ
+  let overviewDetailsExpanded = false;
   let receiptFilter = 'all';  // 'all' = ใบเสร็จทุกคน, หรือ memberId ของคนที่เลือกดู
   // v18.2: “กระทัดรัด” — the detail views can hide the per-item rows and keep
   // only the paid / share / balance answer (remembered per device).
@@ -11197,16 +11199,16 @@ async function renderSettlement(params) {
         <div class="settle-overview-header mb-4">
           <h4 class="font-semibold text-sm flex items-center gap-2 settlement-heading-band settlement-heading-band--blue">${th('ภาพรวมทั้งทริป','Trip overview')}</h4>
           <button class="settle-overview-toggle no-export ${overviewDetailsExpanded ? 'is-expanded' : ''}" data-overview-details-toggle type="button" aria-expanded="${overviewDetailsExpanded}" aria-controls="settle-overview-details">
-            <span data-overview-toggle-label>${overviewDetailsExpanded ? th('ซ่อนรายการใต้การ์ด','Hide details below cards') : th('แสดงรายการใต้การ์ด','Show details below cards')}</span>
+            <span data-overview-toggle-label>${overviewDetailsExpanded ? th('ซ่อนสรุปค่าใช้จ่ายแยกตามสมาชิก','Hide member expense breakdown') : th('แสดงสรุปค่าใช้จ่ายแยกตามสมาชิก','Show member expense breakdown')}</span>
             ${icon('chevron-down', 'w-3.5 h-3.5 settle-overview-chevron')}
           </button>
         </div>
-        <div class="kpi-strip mb-2">
+        <div class="kpi-swipe mb-2"><div class="kpi-strip kpi-strip--swipe">
           <div class="kpi-mini"><span class="kpi-mini-label">${th('จ่ายจริงรวม','Total paid')}</span><b>${moneyPair(totalPaid)}</b></div>
           <div class="kpi-mini"><span class="kpi-mini-label">${th('เงินสด','Cash')}</span><b>${moneyPair(byMethod.cash)}</b></div>
           <div class="kpi-mini"><span class="kpi-mini-label">${th('บัตร','Card')}</span><b>${moneyPair(byMethod.card)}</b></div>
           <div class="kpi-mini"><span class="kpi-mini-label">${th('โอน','Transfer')}</span><b>${moneyPair(byMethod.transfer)}</b></div>
-        </div>
+        </div></div>
         <p class="receipt-line muted mb-4">${hasEstimates
           ? `<span>${th('ประมาณการ (ไม่รวมในยอดเคลียร์)','Estimated (excluded)')}</span><span>${th('จ่ายล่วงหน้า','Paid ahead')} <b>${money(estPaid)}</b> • ${th('ส่วนแบ่ง','Share')} <b>${money(estOwed)}</b>${pendingSum > 0 ? ` • ${th('รอระบุผู้จ่าย','Unassigned')} <b>${money(pendingSum)}</b>` : ''} • <a href="#/trip/${escapeHtml(tripId)}/expenses" class="link-btn">${th('ดูรายการ','View')}</a></span>`
           : `<span>${th('ประมาณการ','Estimated')}</span><span>${th('ไม่มี — ทุกรายการเป็นยอดจ่ายจริงแล้ว','None — everything is actual spending')}</span>`}</p>
@@ -11317,8 +11319,8 @@ async function renderSettlement(params) {
       btn.setAttribute('aria-expanded', String(overviewDetailsExpanded));
       const label = btn.querySelector('[data-overview-toggle-label]');
       if (label) label.textContent = overviewDetailsExpanded
-        ? th('ซ่อนรายการใต้การ์ด', 'Hide details below cards')
-        : th('แสดงรายการใต้การ์ด', 'Show details below cards');
+        ? th('ซ่อนสรุปค่าใช้จ่ายแยกตามสมาชิก', 'Hide member expense breakdown')
+        : th('แสดงสรุปค่าใช้จ่ายแยกตามสมาชิก', 'Show member expense breakdown');
       btn.classList.toggle('is-expanded', overviewDetailsExpanded);
     }));
 
