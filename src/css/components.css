@@ -1089,6 +1089,22 @@ input[type="color"].input, input[type="color"] { padding: 4px; cursor: pointer; 
       linear-gradient(to right, transparent, var(--bg) 62%),
       url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='12' viewBox='0 0 8 12'%3E%3Cpath d='M2 1l4.5 5L2 11' fill='none' stroke='%234b5563' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 5px center;
   }
+  /* แถบ KPI บนหน้าเคลียร์บิลเลื่อนข้างได้บนมือถือ — การ์ดที่ถูกตัดครึ่งต้อง
+     อ่านได้ว่า “ปัดต่อ” เหมือนแถบปุ่ม (overlay บน wrapper เพราะ .kpi-strip เป็น
+     grid ที่เลื่อนเอง ::after ในตัวจะกลายเป็น grid item — fade ลงพื้น var(--surface)) */
+  .kpi-swipe { position: relative; }
+  .kpi-swipe::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 4px;
+    width: 30px;
+    background:
+      linear-gradient(to right, transparent, var(--surface) 62%),
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='12' viewBox='0 0 8 12'%3E%3Cpath d='M2 1l4.5 5L2 11' fill='none' stroke='%234b5563' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3C/svg%3E") no-repeat right 4px center;
+    pointer-events: none;
+  }
 }
 
 /* ------------------------------------------------------------------
@@ -2070,6 +2086,12 @@ html, body { max-width: 100%; overflow-x: clip; }
   white-space: nowrap;
 }
 .money-eq { font-size: 12px; color: var(--text-tertiary); }
+/* “≈ ¥…” — สกุลเงินตั้งต้นยึดกับ “≈” ของตัวเอง เวลาแถวแคบจนต้องตัดบรรทัด
+   จึงตัดเป็น “บาท / ≈สกุลเดิม” สองบรรทัดสะอาด ไม่มี “≈” โดดท้ายบรรทัดแรก */
+.money-alt {
+  display: inline-flex; align-items: baseline; gap: 4px;
+  white-space: nowrap; min-width: 0;
+}
 .money-norate { font-size: 12px; font-weight: 600; color: var(--warning); white-space: nowrap; }
 /* Inside the (always light) receipt the chip must stay light too */
 .receipt .money-primary { color: #111827; }
