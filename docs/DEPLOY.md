@@ -74,6 +74,26 @@ The current rules keep `publicProfiles` owner-readable/non-listable, make `membe
 listing with a non-listable `publicTripInvites/{code}` preview containing only `tripId`, name, and dates. Publish the
 matching rules before relying on the new browser code.
 
+### The rules file and the browser code must match exactly (transfer approvals)
+
+Some writes are only allowed when the rules *whitelist the exact shape* the client
+writes. The settlement book is the strictest example: every transfer write bumps
+`trips/{id}/settlements/_transferGuard` with an `operation` of `create`, `delete`
+or `review`, and the rules list those operations explicitly. If the published
+rules are older than the client, Firestore denies the whole transaction and the
+UI can only show “Missing or insufficient permissions”.
+
+Symptom → fix:
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| กด “อนุมัติ” รายการโอนแล้วขึ้น *เฉพาะแอดมินผู้ดูแลทริปเท่านั้นที่อนุมัติการโอนได้* (approve fails for a real trip admin) | published rules do not accept the `review` guard operation / the `paidLocks` write an approval makes | deploy `firestore.rules` from this repo (`firebase deploy --only firestore:rules`) |
+| กด “จ่ายแล้ว” แล้วขึ้น *ยังไม่ได้ deploy Firestore Rules ใหม่* | rules predate paid locks | same |
+
+`npm run test:rules` (needs Java + the Firestore emulator) covers the approval
+end to end; `node --test tests/rules-lint.test.mjs` (no emulator) fails the
+deploy workflow when the rules stop accepting an operation the client writes.
+
 ## Cloud Functions (Blaze only)
 
 Enable Blaze and set up billing before deploying Functions. The functions use Node 20 in

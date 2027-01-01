@@ -352,6 +352,14 @@ The in-app notification feed and GitHub Actions Web Push path do not require Clo
 แจ้งเตือน: ส่งคำขอ → `notifyTransferPending` (ทุกคนยกเว้นผู้บันทึก) · ตัดสิน → `notifyTransferReviewed`
 (ผู้บันทึก) · activity: `transfer.pending / approve / reject / cancel`
 
+> **`_transferGuard` ต้องรับ `operation: 'review'` ด้วย** — รายการที่อนุญาตคือ
+> `['create', 'delete', 'review']` และเฉพาะ `review` ที่ต้องเป็น trip admin
+> (`request.resource.data.operation != 'review' || isTripAdmin(tripId)`) ถ้าใบอนุญาตนี้หายไป
+> การอนุมัติทั้งทรานแซคชันจะถูกปฏิเสธ (permission-denied) แม้ผู้กดจะเป็นแอดมินจริง
+> ฝั่ง `paidLocks` ก็ต้องรับเส้นทาง `review` เช่นกัน (`guardReviewsNamingTransfer()`) เพราะ
+> การอนุมัติเขียนล็อคของบิลในทรานแซคชันเดียวกัน — และล็อคจะเขียนได้เฉพาะเมื่อ transfer
+> ที่ระบุบิลนั้นเป็น `approved` แล้ว (pending/rejected ล็อคไม่ได้)
+
 > **ต้อง deploy กฎชุดใหม่ก่อน/พร้อมไฟล์เว็บ:** `firebase deploy --only firestore:rules`
 > ถ้า rules บนเซิร์ฟเวอร์ยังเป็นชุดเก่า การบันทึกการโอนใหม่จะ fail-closed พร้อมข้อความบอกให้ deploy
 > กฎ (กันธุรกรรมที่แก้ภายหลังไม่ได้อยู่นอกระบบล็อค) — ดู `docs/DEPLOY.md`.

@@ -228,6 +228,22 @@ export function testRulesProtectNotificationsAndPermissions() {
     'a member\'s recorded payment starts pending admin review; an admin\'s starts approved');
   has(/allow update: if isTripAdmin\(tripId\) && resource\.data\.get\('approvalStatus', 'approved'\) == 'pending' && request\.resource\.data\.get\('approvalStatus', ''\) in \['approved', 'rejected'\]/,
     'only a trip admin may review a pending transfer, and only through the guarded write');
+  // The approval of a pending member payment is the third guard operation. If
+  // the whitelist forgets `review`, EVERY approval fails with permission-denied
+  // even though the caller is a real trip admin (and even with the rules
+  // deployed) — the regression this test exists for.
+  has(/function guardFieldsOk\(\) \{[^}]*operation in \['create', 'delete', 'review'\]/,
+    'the transfer guard whitelists every operation the settlement code writes (create / delete / review)');
+  has(/operation != 'review' \|\| isTripAdmin\(tripId\)/, 'only a trip admin may publish the review guard operation');
+  has(/function guardReviewsNamingTransfer\(\) \{ return isTripAdmin\(tripId\) && guardSays\('review'\); \}/,
+    'an approval writes the paid locks of the bills it settles');
+  // Cross-check against the client: the operations it actually sends must all be
+  // accepted by the rules whitelist.
+  const settlementCode = fs.readFileSync(path.resolve(import.meta.dirname, '../../src/js/settlement/transfers.js'), 'utf8');
+  const allowed = (rules.match(/request\.resource\.data\.operation in \[([^\]]*)\]/) || [])[1] || '';
+  for (const [, op] of settlementCode.matchAll(/operation:\s*'([a-z]+)'/g)) {
+    assert(allowed.includes(`'${op}'`), `the guard rule must accept operation '${op}' (allowed: ${allowed})`);
+  }
   has(/request\.resource\.data\.get\('requestedBy', ''\) == request\.auth\.uid/, 'unlock requests are signed by the requester');
   has(/resource\.data\.get\('status', ''\) in \['approved', 'rejected'\]/, 'only admins decide pending unlocks');
   has(/match \/itineraryItems\/\{itemId\} \{ allow read: if isTripMember\(tripId\); allow create, update, delete: if canEditItinerary\(tripId\);/,

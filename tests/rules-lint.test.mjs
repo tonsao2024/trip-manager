@@ -106,3 +106,41 @@ test('firestore.rules is structurally balanced', () => {
   assert.equal(depth, 0, 'every { must be closed');
   assert.equal(inString, false, 'an apostrophe is left open (a string literal spans lines)');
 });
+
+// --- transfer guard <-> client (the “อนุมัติแล้วเกิดข้อผิดพลาด” regression) ------
+// The settlement code bumps `settlements/_transferGuard` with a versioned
+// operation inside the same transaction that writes the transfer. The rules
+// whitelist those operations: an operation the client writes but the rules do
+// not list denies the WHOLE transaction with “Missing or insufficient
+// permissions”, which the UI can only show as a generic failure. `review` was
+// missing for months while docs/PERMISSIONS.md already described it, so every
+// approval of a pending member payment failed even with the rules deployed.
+test('the transfer guard accepts every operation the client writes', () => {
+  const client = readFileSync(join(root, 'src/js/settlement/transfers.js'), 'utf8');
+  const written = [...client.matchAll(/operation:\s*'([a-z]+)'/g)].map(m => m[1]);
+  assert.ok(written.length >= 3, 'transfers.js must write create / delete / review to the guard');
+  const list = rules.match(/request\.resource\.data\.operation in \[([^\]]*)\]/);
+  assert.ok(list, 'the `_transferGuard` rule must whitelist its operations');
+  const allowed = [...list[1].matchAll(/'([a-z]+)'/g)].map(m => m[1]);
+  for (const op of new Set(written)) {
+    assert.ok(allowed.includes(op),
+      `the guard rule rejects operation '${op}' — every write of it fails as permission-denied ` +
+      `(allowed: ${allowed.join(', ')})`);
+  }
+  // The approval guard write is an admin-only power, like the review itself.
+  assert.match(rules, /request\.resource\.data\.operation != 'review' \|\| isTripAdmin\(tripId\)/);
+});
+
+test('a transfer approval may lock the bills it names, and only an approved payment locks', () => {
+  const lines = rules.split('\n');
+  const block = blockAt(lines, /^      match \/paidLocks\/\{expenseId\} \{/).join('\n');
+  assert.match(block, /function guardReviewsNamingTransfer\(\)[\s\S]*?isTripAdmin\(tripId\)[\s\S]*?guardSays\('review'\)/,
+    'the paid-lock rules must accept the guarded review write (reviewTransfer locks its bills)');
+  const createRule = block.slice(block.indexOf('allow create:'));
+  const updateRule = block.slice(block.indexOf('allow update:'));
+  assert.match(createRule, /guardReviewsNamingTransfer\(\)/, 'approving a pending payment must be able to create a lock');
+  assert.match(updateRule, /guardReviewsNamingTransfer\(\)/, 'approving must be able to update a lock another payment wrote');
+  // Only a payment that counts locks a bill: a pending/rejected one never does.
+  assert.match(block, /function namingTransferAfter\(transferId\)[\s\S]*?getAfter\(tp\)\.data\.get\('approvalStatus', 'approved'\) == 'approved'/);
+  assert.match(block, /function namingTransferNow\(transferId\)[\s\S]*?get\(tp\)\.data\.get\('approvalStatus', 'approved'\) == 'approved'/);
+});
