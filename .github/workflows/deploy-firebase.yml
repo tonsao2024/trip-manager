@@ -105,8 +105,12 @@ jobs:
           firebase deploy --only firestore:rules,firestore:indexes "${args[@]}"
 
       # Read the published rule set back through the Rules API, so a green run
-      # really means “the live project allows the notification feed now”.
-      - name: Verify the live rules contain the notification block
+      # really means “the live project allows this now”. Two things are checked
+      # because both have silently drifted before: the notification feed, and the
+      # `review` operation of the transfer guard (without it EVERY approval of a
+      # pending member payment fails with permission-denied, even for a real
+      # trip admin — the “กดอนุมัติแล้วเกิดข้อผิดพลาด” bug).
+      - name: Verify the live rules (notifications + transfer approval)
         if: steps.creds.outputs.mode == 'service-account'
         env:
           PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID || 'trip-manager-93b22' }}
@@ -134,17 +138,39 @@ jobs:
           }
 
           liveRules().then((text) => {
-            if (/match\s+\/notifications\/\{notificationId\}/.test(text)) {
-              summary('### ✅ Firestore rules บนโปรเจกต์มีคอลเลกชัน `notifications` แล้ว');
+            const missing = [];
+            // The bell 🔔: the feed must be writable by trip members.
+            if (!/match\s+\/notifications\/\{notificationId\}/.test(text)) {
+              missing.push({
+                title: 'กฎที่ publish แล้วยังไม่มีบล็อก `notifications`',
+                error: 'Live rules have no notifications block',
+                detail: 'The published Firestore rules do not match /notifications/{notificationId}. Check the project id and re-run.'
+              });
+            }
+            // Transfer approval: reviewTransfer() bumps settlements/_transferGuard
+            // with operation 'review'; a whitelist without it denies the whole
+            // transaction, so a trip admin can never approve a member's payment.
+            if (!/operation in \['create', 'delete', 'review'\]/.test(text)) {
+              missing.push({
+                title: 'กฎที่ publish แล้วยังไม่อนุญาตการอนุมัติการโอน (`review`)',
+                error: 'Live rules reject the transfer review operation',
+                detail: "The published rules do not whitelist operation 'review' on settlements/_transferGuard, so every approval of a pending member payment fails with permission-denied. Deploy firestore.rules again and re-run."
+              });
+            }
+            if (missing.length === 0) {
+              summary('### ✅ Firestore rules บนโปรเจกต์ตรงกับรีโปแล้ว');
               summary('');
-              summary('กฎรองรับกระดิ่ง 🔔 ในแอปแล้ว (ยังต้องมีบัญชีและสิทธิ์สมาชิกทริปที่ถูกต้อง) — ไม่ได้ deploy ตัวส่ง Web Push');
-              console.log('::notice::The live rules contain the notifications block — the bell can read and write the feed.');
+              summary('· กระดิ่ง 🔔 อ่าน/เขียนฟีดได้ (ยังต้องมีบัญชีและสิทธิ์สมาชิกทริปที่ถูกต้อง) — ไม่ได้ deploy ตัวส่ง Web Push');
+              summary('· การอนุมัติการโอนทำได้: `_transferGuard` รับ `operation: \'review\'` และ `paidLocks` รับเส้นทาง guarded review');
+              console.log('::notice::The live rules allow the notification feed and transfer approvals (guard operation review).');
               return;
             }
-            summary('### ❌ กฎที่ publish แล้วยังไม่มีบล็อก `notifications`');
-            summary('');
-            summary('ตรวจว่า deploy ไปที่โปรเจกต์ที่ถูกต้อง (`FIREBASE_PROJECT_ID`) แล้วรัน workflow ใหม่');
-            console.log("::error title=Live rules have no notifications block::The published Firestore rules do not match /notifications/{notificationId}. Check the project id and re-run.");
+            for (const item of missing) {
+              summary(`### ❌ ${item.title}`);
+              summary('');
+              summary('ตรวจว่า deploy ไปที่โปรเจกต์ที่ถูกต้อง (`FIREBASE_PROJECT_ID`) แล้วรัน workflow ใหม่');
+            }
+            console.log(`::error title=${missing[0].error}::${missing[0].detail}`);
             process.exit(1);
           }).catch((e) => {
             summary(`### ⚠️ ตรวจสอบกฎอัตโนมัติไม่สำเร็จ: ${e.message}`);
@@ -156,7 +182,7 @@ jobs:
 
       - name: Note that the automatic rules check was skipped
         if: steps.creds.outputs.mode == 'token'
-        run: echo "::notice title=Rules check skipped::The FIREBASE_TOKEN mode cannot read the Rules API here, so the published ruleset is not re-checked automatically. Open Firebase Console → Firestore → Rules to confirm the notifications block is live."
+        run: echo "::notice title=Rules check skipped::The FIREBASE_TOKEN mode cannot read the Rules API here, so the published ruleset is not re-checked automatically. Open Firebase Console → Firestore → Rules to confirm the notifications block and the transfer "review" operation are live."
 
       - name: Summarize the Spark deployment
         if: always() && steps.creds.outputs.mode != 'none'
