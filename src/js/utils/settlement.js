@@ -587,6 +587,31 @@ export function transactionSources(tx, expenses = [], { includeEstimated = false
   return rows.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
 }
 
+/** Recorded payments (approved only) from→to, minor units. */
+export function recordedPairMinor(transfers = [], fromId = '', toId = '') {
+  return effectiveTransfers(transfers)
+    .filter(t => t.fromId === fromId && t.toId === toId)
+    .reduce((sum, t) => sum + (Math.round(Number(t.amountMinor)) || 0), 0);
+}
+
+/**
+ * The money already recorded from→to may never exceed the total gross bills
+ * from→to. Without this ceiling a plain “จ่ายแล้ว” followed by an attributed
+ * payment for the same bill recorded the same money twice — the bill stamped
+ * paid AND a phantom credit flipped the pair, showing “โอนให้ …” in the
+ * reverse direction (owner report, 2 Jan 2027). Enforced by planTransfer on
+ * every new record and by reviewTransfer when a pending record is approved.
+ */
+export function assertRecordedWithinPairGross(expenses = [], transfers = [], fromId = '', toId = '', extraAmountMinor = 0) {
+  const gross = billEdges(expenses)
+    .filter(e => e.from === fromId && e.to === toId)
+    .reduce((sum, e) => sum + (Math.round(Number(e.amountMinor)) || 0), 0);
+  const recorded = recordedPairMinor(transfers, fromId, toId) + (Math.round(Number(extraAmountMinor)) || 0);
+  if (recorded > gross) {
+    throw new Error('ยอดรวมที่บันทึกจ่ายระหว่างสองคนนี้ครอบคลุมบิลครบแล้ว — ตรวจรายการ “จ่ายแล้ว” ว่ามีการบันทึกซ้ำ แล้วลองใหม่ / The payments already recorded for this pair cover their bills — check the paid list for duplicates and retry');
+  }
+}
+
 /**
  * Validates a payment before it is recorded and works out exactly what it settles.
  *
@@ -608,6 +633,7 @@ export function planTransfer({ expenses = [], transfers = [], fromId, toId, amou
   // payment is still open (the admin may decline it), and a pending plain
   // payment does not shrink what may still be recorded.
   const effective = effectiveTransfers(transfers);
+  assertRecordedWithinPairGross(expenses, effective, fromId, toId, amount);
   if (!selectedIds.length) {
     const remaining = settleByBill(expenses, effective).find(t => t.from === fromId && t.to === toId)?.amountMinor || 0;
     if (amount > remaining) throw new Error('ยอดค้างเปลี่ยนแล้ว กรุณาคำนวณใหม่ / Balance changed; please recalculate');

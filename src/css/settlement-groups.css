@@ -154,3 +154,16 @@
 }
 .settle-pending > summary:hover .settle-pending-caret { color: var(--text-strong); }
 .settle-pending[open] > summary .settle-pending-caret { transform: rotate(180deg); }
+
+/* ยอดสุทธิที่ไม่มีบิลค้างรองรับ (จ่ายซ้ำ/จ่ายเกิน หรือบิลถูกแก้หลังบันทึกจ่าย)
+   — เงินส่วนนี้ต้องส่งคืน ไม่ใช่หนี้ใหม่ จึงต้องมีคำอธิบายกำกับเสมอ */
+.tx-credit-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.45;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+.tx-credit-line svg { width: 12px; height: 12px; flex-shrink: 0; margin-top: 1px; }

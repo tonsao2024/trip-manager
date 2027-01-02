@@ -46,6 +46,44 @@ export function testItemPaymentCannotBeRecordedTwice() {
   if (!threw) throw new Error('expected rejection of an already-paid bill');
 }
 
+// 2 Jan 2027 owner report: a plain “จ่ายแล้ว” (net) followed by an attributed
+// payment for the same bill recorded the same money twice — the bill stamped
+// paid AND a phantom credit flipped the pair, showing “โอนให้ …” backwards.
+// The recorded total per pair is now capped at the pair's gross bills.
+export function testPlainThenAttributedSameMoneyIsRejected() {
+  // x1: B owes A 150. Plain 150 nets the pair; x1 is still "open" in the ledger.
+  const plain = [{ id: 't1', fromId: 'B', toId: 'A', amountMinor: 150, expenseIds: [], expenseItems: [] }];
+  let threw = false;
+  try { planTransfer({ expenses, transfers: plain, fromId: 'B', toId: 'A', amountMinor: 150, expenseIds: ['x1'] }); } catch { threw = true; }
+  if (!threw) throw new Error('expected rejection of the bill after the plain net covered it');
+  // Even one minor unit more than what is already recorded is rejected.
+  let threw2 = false;
+  try { planTransfer({ expenses, transfers: plain, fromId: 'B', toId: 'A', amountMinor: 1 }); } catch { threw2 = true; }
+  if (!threw2) throw new Error('expected rejection of a plain extra after the net');
+}
+
+export function testRecordedPaymentsNeverExceedPairGross() {
+  // Two bills B→A (150 + 150 … here x1=150 plus a second bill) allow recording
+  // up to the exact gross total, but not one minor unit beyond.
+  const twoBills = [
+    ...expenses,
+    { id: 'x3', title: 'extra', date: '2026-01-12', netTotalMinor: 150, payments: [{ memberId: 'A', amountMinor: 150 }],
+      allocations: [{ memberId: 'A', amountMinor: 75 }, { memberId: 'B', amountMinor: 75 }] }
+  ];
+  const first = planTransfer({ expenses: twoBills, transfers: [], fromId: 'B', toId: 'A', amountMinor: 150, expenseIds: ['x1'] });
+  const transfers = [{ id: 't1', fromId: 'B', toId: 'A', amountMinor: first.amountMinor, expenseIds: first.expenseIds, expenseItems: first.expenseItems }];
+  // Gross B→A = 150 + 75 = 225; a second attributed record of exactly the rest is allowed.
+  const second = planTransfer({ expenses: twoBills, transfers, fromId: 'B', toId: 'A', amountMinor: 75, expenseIds: ['x3'] });
+  eq(second.amountMinor, 75, 'second attributed record up to gross');
+  let threw = false;
+  try { planTransfer({ expenses: twoBills, transfers: [...transfers, { id: 't2', fromId: 'B', toId: 'A', amountMinor: 75, expenseIds: ['x3'], expenseItems: second.expenseItems }], fromId: 'B', toId: 'A', amountMinor: 1 }); } catch { threw = true; }
+  if (!threw) throw new Error('expected rejection above the pair gross total');
+  // Pending payments do not count toward the ceiling (the admin may decline them).
+  const pending = [...transfers, { id: 't3', fromId: 'B', toId: 'A', amountMinor: 75, expenseIds: ['x3'], expenseItems: second.expenseItems, approvalStatus: 'pending' }];
+  const third = planTransfer({ expenses: twoBills, transfers: pending, fromId: 'B', toId: 'A', amountMinor: 75, expenseIds: ['x3'] });
+  eq(third.amountMinor, 75, 'pending records leave the ceiling open');
+}
+
 export function testPairItemsShowBothDirectionsWithState() {
   const transfers = [{ id: 't1', fromId: 'B', toId: 'A', amountMinor: 150, expenseIds: ['x1'], expenseItems: [{ expenseId: 'x1', amountMinor: 150 }] }];
   const { ledger } = calculateSettlement(expenses, members, transfers);

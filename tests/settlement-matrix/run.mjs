@@ -224,20 +224,29 @@ const FAMILIES = [
     check(pairValue(after.transactions, w.B, w.A) === 0, 'P04 pair cleared');
     assertPaymentEffect(before, after, plan, w.B, w.A, 'P04');
   } },
-  { id: 'P05', polarity: '+', title: 'Gross payment after a plain netted payment (overpay allowed)', run(rnd, v) {
+  { id: 'P05', polarity: '+', title: 'After a plain netted payment the pair is sealed — no double recording', run(rnd, v) {
+    // Regression for the 2 Jan 2027 owner report: recording the plain net and
+    // THEN the same bill again stamped the bill paid and minted a phantom
+    // reverse credit (“โอนให้ … ฿300”). The pair's approved payments may never
+    // exceed its gross bills, so once the net is recorded nothing more fits.
     const b = 2 * (2 + rnd(5000)); const a = b + 2 * (1 + rnd(5000) + v);
     const w = twoWayWorld(rnd, a, b);
     const before = invariants(w, [], 'P05 before');
     const transfers = [];
     const net = pairValue(before.transactions, w.B, w.A);
+    check(net > 0, 'P05 precondition: B owes A');
     applyPlan(transfers, planTransfer({ expenses: w.expenses, transfers, fromId: w.B, toId: w.A, amountMinor: net }), w.B, w.A);
     const mid = invariants(w, transfers, 'P05 mid');
     check(pairValue(mid.transactions, w.B, w.A) === 0, 'P05 netted to zero first');
-    const plan = planTransfer({ expenses: w.expenses, transfers, fromId: w.B, toId: w.A, amountMinor: a / 2, expenseIds: ['w1'] });
-    applyPlan(transfers, plan, w.B, w.A);
+    // The bill w1 (a/2) is still "open" in the ledger, but B already sent the
+    // net that covers it — re-recording it must be rejected.
+    expectReject(() => planTransfer({ expenses: w.expenses, transfers, fromId: w.B, toId: w.A, amountMinor: a / 2, expenseIds: ['w1'] }), 'P05 attributed re-record over the recorded total');
+    // A plain extra amount is capped by the net (0) — also sealed.
+    expectReject(() => planTransfer({ expenses: w.expenses, transfers, fromId: w.B, toId: w.A, amountMinor: 1 }), 'P05 plain extra over the netted balance');
     const after = invariants(w, transfers, 'P05 after');
-    assertPaymentEffect(mid, after, plan, w.B, w.A, 'P05');
-    check(pairValue(after.transactions, w.B, w.A) === -a / 2, 'P05 A now owes B the difference');
+    check(pairValue(after.transactions, w.B, w.A) === 0, 'P05 pair stays clear');
+    check(after.transactions.length === 0, 'P05 no reverse debt minted');
+    check(sameJson(after.ledger, mid.ledger), 'P05 ledger untouched by the rejected records');
   } },
   { id: 'P06', polarity: '+', title: 'Gross bill payment first, then a plain payment of the remainder', run(rnd, v) {
     const w = makeWorld(rnd, { people: 3, bills: 3 + (v % 4) });
