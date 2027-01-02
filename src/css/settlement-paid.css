@@ -67,3 +67,15 @@
 #settlement-content .tx-pending-card { border-inline-start: 4px solid #d88920; }
 #settlement-content .tx-row--pending { border: 1px solid #fcd34d; background: rgba(217, 119, 6, 0.05); }
 .badge-pending-review { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+
+/* “จ่ายแล้ว” แสดงทีละ 10 รายการ (v48): ทริปที่ใช้นานจะมีรายการโอนสะสมเยอะมาก
+   ท้ายการ์ดจึงมีปุ่ม “แสดงเพิ่มอีก” + ตัวนับ แสดง X จาก Y (ซ่อนตอน export เหมือน
+   ปุ่มควบคุมอื่น — ไฟล์ที่ส่งออกได้รายการครบทุกแถวเสมอ) */
+.paid-more-row { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+.paid-more-row .btn { flex: 1 1 auto; justify-content: center; }
+.paid-more-count { font-size: 12px; color: var(--text-tertiary); white-space: nowrap; }
+@media (max-width: 480px) {
+  .paid-more-row { flex-wrap: wrap; }
+  .paid-more-row .btn { flex: 1 1 100%; }
+  .paid-more-count { margin: 0 auto; }
+}

@@ -10251,6 +10251,10 @@ async function renderSettlement(params) {
   // “สรุปค่าใช้จ่ายแยกตามสมาชิก” ย่อไว้เป็นค่าเริ่มต้น (คำขอของเจ้าของ — บนจอ iPhone
   // ตาราง 4 คอลัมน์ผลักยอดให้ตัดขอบจอ) กด “แสดงสรุป…” เพื่อขยาย, export ขยายเองอัตโนมัติ
   let overviewDetailsExpanded = false;
+  // ส่วน “จ่ายแล้ว” แสดงทีละ 10 รายการ (คำขอของเจ้าของ — ทริปที่ใช้นานรายการจะเยอะ
+  // จนเลื่อนยาว) กด “แสดงเพิ่มอีก” เพื่อโหลด 10 ถัดไป, export แสดงทั้งหมดเสมอ
+  const PAID_PAGE_SIZE = 10;
+  let paidVisibleCount = PAID_PAGE_SIZE;
   let receiptFilter = 'all';  // 'all' = ใบเสร็จทุกคน, หรือ memberId ของคนที่เลือกดู
   // v18.2: “กระทัดรัด” — the detail views can hide the per-item rows and keep
   // only the paid / share / balance answer (remembered per device).
@@ -10677,25 +10681,22 @@ async function renderSettlement(params) {
    * own orange section ("รอแอดมินตรวจสอบ") and count nowhere yet. Rejected
    * records stay out of the list — the activity log keeps their audit trail.
    */
-  function paidTransfersHtml() {
-    const all = state.transfers || [];
-    const pending = all.filter(p => transferApprovalOf(p) === 'pending');
-    const paid = all.filter(p => transferApprovalOf(p) === 'approved');
-    if (!pending.length && !paid.length) return '';
-    const rowHtml = (p, isPending) => {
-      const from = state.membersMap[p.fromId];
-      const to = state.membersMap[p.toId];
-      const paidItems = Array.isArray(p.expenseItems) && p.expenseItems.length
-        ? p.expenseItems
-        : (p.expenseIds || []).map(id => {
-          const exp = state.expenses.find(e => e.id === id);
-          const source = transactionSources({ from: p.fromId, to: p.toId }, exp ? [exp] : [])[0];
-          return { expenseId: id, title: exp?.title || id, amountMinor: source?.amountMinor || 0 };
-        });
-      const itemBadge = isPending
-        ? `<span class="badge badge-pending-review text-xs">${th('รอแอดมินตรวจสอบ', 'Awaiting review')}</span>`
-        : `<span class="badge badge-completed text-xs">${th('จ่ายแล้ว', 'Paid')}</span>`;
-      return `<div class="tx-row flex flex-col gap-2${isPending ? ' tx-row--pending' : ''}">
+  const approvedTransfers = () => (state.transfers || []).filter(p => transferApprovalOf(p) === 'approved');
+
+  const rowHtml = (p, isPending) => {
+    const from = state.membersMap[p.fromId];
+    const to = state.membersMap[p.toId];
+    const paidItems = Array.isArray(p.expenseItems) && p.expenseItems.length
+      ? p.expenseItems
+      : (p.expenseIds || []).map(id => {
+        const exp = state.expenses.find(e => e.id === id);
+        const source = transactionSources({ from: p.fromId, to: p.toId }, exp ? [exp] : [])[0];
+        return { expenseId: id, title: exp?.title || id, amountMinor: source?.amountMinor || 0 };
+      });
+    const itemBadge = isPending
+      ? `<span class="badge badge-pending-review text-xs">${th('รอแอดมินตรวจสอบ', 'Awaiting review')}</span>`
+      : `<span class="badge badge-completed text-xs">${th('จ่ายแล้ว', 'Paid')}</span>`;
+    return `<div class="tx-row flex flex-col gap-2${isPending ? ' tx-row--pending' : ''}">
         <div class="flex items-center justify-between gap-2">
           <span class="text-xs min-w-0 truncate">${escapeHtml(from?.displayName || '?')} → ${escapeHtml(to?.displayName || '?')}
             <span class="text-[var(--text-tertiary)]">• ${escapeHtml(p.date || '')}${p.note ? ` • ${escapeHtml(p.note)}` : ''}</span></span>
@@ -10707,17 +10708,37 @@ async function renderSettlement(params) {
           <b>${moneyPair(item.amountMinor || 0)}</b>
         </div>`).join('')}</div>` : ''}
       </div>`;
-    };
+  };
+
+  /** The “จ่ายแล้ว” card renders `limit` rows at a time (owner request: the list
+      grows unbounded over months, so 10 rows + “แสดงเพิ่มอีก” keeps the page short;
+      exports still capture the full list via expandPaidForExport). */
+  const paidCardHtml = (paid, limit) => {
+    const visible = paid.slice(0, limit);
+    const remaining = paid.length - visible.length;
+    const next = Math.min(PAID_PAGE_SIZE, remaining);
+    return `<div class="card p-5 mt-4" id="paid-card">
+      <h4 class="font-semibold text-sm flex items-center gap-2 mb-3 settlement-heading-band settlement-heading-band--green">${th('จ่ายแล้ว', 'Paid')}
+        <span class="badge badge-completed text-xs">${paid.length}</span></h4>
+      <div class="space-y-2">${visible.map(p => rowHtml(p, false)).join('')}</div>
+      ${remaining > 0 ? `<div class="paid-more-row no-export">
+        <button type="button" class="btn btn-secondary btn-sm" data-paid-more>${icon('chevron-down', 'w-3.5 h-3.5')} ${th(`แสดงเพิ่มอีก ${next} รายการ`, `Show ${next} more`)}</button>
+        <span class="paid-more-count">${th(`แสดง ${visible.length} จาก ${paid.length} รายการ`, `Showing ${visible.length} of ${paid.length}`)}</span>
+      </div>` : ''}
+    </div>`;
+  };
+
+  function paidTransfersHtml() {
+    const all = state.transfers || [];
+    const pending = all.filter(p => transferApprovalOf(p) === 'pending');
+    const paid = approvedTransfers();
+    if (!pending.length && !paid.length) return '';
     return `${pending.length ? `<div class="card p-5 mt-4 tx-pending-card" id="pending-card">
       <h4 class="font-semibold text-sm flex items-center gap-2 mb-3 settlement-heading-band settlement-heading-band--amber">${th('รอแอดมินตรวจสอบ', 'Awaiting admin review')}
         <span class="badge badge-pending-review text-xs">${pending.length}</span></h4>
       <p class="text-xs text-[var(--text-secondary)] mb-3">${th('รายการเหล่านี้บันทึกโดยสมาชิกและยังไม่นับเป็นจ่ายแล้ว จนกว่าจะกดอนุมัติ', 'Recorded by members — not counted as paid until approved')}</p>
       <div class="space-y-2">${pending.map(p => rowHtml(p, true)).join('')}</div>
-    </div>` : ''}${paid.length ? `<div class="card p-5 mt-4" id="paid-card">
-      <h4 class="font-semibold text-sm flex items-center gap-2 mb-3 settlement-heading-band settlement-heading-band--green">${th('จ่ายแล้ว', 'Paid')}
-        <span class="badge badge-completed text-xs">${paid.length}</span></h4>
-      <div class="space-y-2">${paid.map(p => rowHtml(p, false)).join('')}</div>
-    </div>` : ''}`;
+    </div>` : ''}${paid.length ? paidCardHtml(paid, paidVisibleCount) : ''}`;
   }
 
   function transactionsHtml() {
@@ -12434,15 +12455,38 @@ async function renderSettlement(params) {
     };
   }
 
+  /**
+   * “จ่ายแล้ว” shows 10 rows at a time on the page, but an export must always
+   * contain the WHOLE list — temporarily render every row and restore the
+   * paginated card afterwards (mirrors expandOverviewForExport).
+   */
+  function expandPaidForExport() {
+    const card = document.getElementById('paid-card');
+    const paid = approvedTransfers();
+    if (!card || paidVisibleCount >= paid.length) return () => {};
+    const was = paidVisibleCount;
+    paidVisibleCount = Number.MAX_SAFE_INTEGER;
+    card.outerHTML = paidCardHtml(paid, paidVisibleCount);
+    queueIcons();
+    return () => {
+      paidVisibleCount = was;
+      const restored = document.getElementById('paid-card');
+      if (restored) restored.outerHTML = paidCardHtml(approvedTransfers(), paidVisibleCount);
+      queueIcons();
+    };
+  }
+
   bind('export-overview-png', 'click', async () => {
     const tLoad = toast.loading(lang === 'th' ? 'กำลังสร้างรูป...' : 'Creating image...');
     let hidden = [];
     let restoreOverview = () => {};
+    let restorePaid = () => {};
     try {
       const { exportToPng } = await import('./exports/index.js');
       const target = view === 'overview' ? 'settle-overview' : 'settlement-content';
       if (!ensureExportTarget(target)) throw new Error(th('ยังไม่มีข้อมูลให้ส่งออก — รอสักครู่แล้วลองใหม่', 'Nothing to export yet — wait a moment and retry'));
       restoreOverview = expandOverviewForExport(target);
+      restorePaid = expandPaidForExport();
       hidden = hideNoExport();
       await exportToPng(target, `settlement-overview-${tripId}.png`);
       tLoad.close();
@@ -12453,6 +12497,7 @@ async function renderSettlement(params) {
     } finally {
       hidden.forEach(x => { x.style.visibility = ''; });
       restoreOverview();
+      restorePaid();
     }
   });
 
@@ -12460,11 +12505,13 @@ async function renderSettlement(params) {
     const tLoad = toast.loading(lang === 'th' ? 'กำลังสร้าง PDF...' : 'Creating PDF...');
     let hidden = [];
     let restoreOverview = () => {};
+    let restorePaid = () => {};
     try {
       const { exportToPdf } = await import('./exports/index.js');
       const target = view === 'overview' ? 'settle-overview' : 'settlement-content';
       if (!ensureExportTarget(target)) throw new Error(th('ยังไม่มีข้อมูลให้พิมพ์ — รอสักครู่แล้วลองใหม่', 'Nothing to print yet — wait a moment and retry'));
       restoreOverview = expandOverviewForExport(target);
+      restorePaid = expandPaidForExport();
       hidden = hideNoExport();
       await exportToPdf(target, `settlement-${tripId}.pdf`);
       tLoad.close();
@@ -12475,6 +12522,7 @@ async function renderSettlement(params) {
     } finally {
       hidden.forEach(x => { x.style.visibility = ''; });
       restoreOverview();
+      restorePaid();
     }
   });
 
@@ -12516,6 +12564,17 @@ async function renderSettlement(params) {
     const pay = e.target.closest?.('[data-settle-pay]');
     if (pay && canPay) {
       openPayTransferSheet({ fromId: pay.dataset.settleFrom, toId: pay.dataset.settleTo, amountMinor: Number(pay.dataset.settleAmount) });
+      return;
+    }
+    // “จ่ายแล้ว” paginates 10 rows at a time — one tap reveals the next batch in
+    // place (only this card is rebuilt, so the scroll position and every other
+    // fold stay untouched; the controls below are document-delegated).
+    const paidMore = e.target.closest?.('[data-paid-more]');
+    if (paidMore) {
+      paidVisibleCount += PAID_PAGE_SIZE;
+      const card = document.getElementById('paid-card');
+      if (card) card.outerHTML = paidCardHtml(approvedTransfers(), paidVisibleCount);
+      queueIcons();
       return;
     }
     const reviewBtn = e.target.closest?.('[data-pending-approve], [data-pending-reject], [data-pending-cancel]');
