@@ -17,7 +17,7 @@ import { db, serverTimestamp } from '../firebase.js';
 import { collection, doc, getDocFromServer, getDocsFromServer, setDoc, updateDoc } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { expenseUnlockId, transferUnlockId } from '../utils/paidExpenseGuard.js';
 import { cachedRead, cacheForget } from '../utils/datacache.js';
-import { transferApprovalOf } from '../utils/settlement.js?v=5';
+import { transferApprovalOf } from '../utils/settlement.js?v=6';
 
 // The unlock/lock lists are panel data (the rules + server-side guards are the
 // enforcement), so a short cache keeps menu switches cheap — the same trade

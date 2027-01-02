@@ -47,7 +47,7 @@ import { fetchSettlementData, recordTransfer, deleteTransfer, reviewTransfer, fe
 import { listMembers, createMember, updateMember, deleteMember, countMemberReferences, mapFunctionError, MEMBER_ROLES, hydrateMemberPhotos, reactivateLegacyRevoked } from './members/index.js';
 import { dayjs, formatDate, formatTime, formatDuration, getTripDays, determineUpNextDay, parseDurationInput, thaiDate, thaiDateRange } from './utils/date.js';
 import { expensesInThb, convertCurrency, formatCurrency, formatCurrencyHtml, formatAmount, parseCurrencyInput, moneyHtml, thbPlusLabelHtml, origTextChipHtml, getCurrencyDecimals, toMinor, fromMinor, calculateNetTotal, toThbMinor, resolveTripThbRate, rememberThbRate, distributeBudgetEqually, tripCurrencyList } from './utils/currency.js';
-import { calculateSettlement, buildSettlementStatements, transactionSources, cardSummary, pendingPayerExpenses, groupTransfersByPayer, groupOpenDebtsByPayer, pairBillItems, selectableBillItems, recipientHeadlineKind, openGrossMinorOfGroup, transferApprovalOf, pendingBillMinorByExpense, pendingPlainMinorByPair, pendingMinorByPair } from './utils/settlement.js?v=5';
+import { calculateSettlement, buildSettlementStatements, transactionSources, cardSummary, pendingPayerExpenses, groupTransfersByPayer, groupOpenDebtsByPayer, pairBillItems, selectableBillItems, recipientHeadlineKind, openGrossMinorOfGroup, transferApprovalOf, pendingBillMinorByExpense, pendingPlainMinorByPair, pendingMinorByPair } from './utils/settlement.js?v=6';
 import { debtMapColor, debtMapCanvas, debtMapNodeAngles, debtMapOrderNodes, debtMapEdgeGeometry, layoutDebtMapAmounts, completeDebtMapAmounts, debtMapEdgeRuns } from './utils/debtMap.js';
 import { splitCustom, splitEqual, participantsOf, averagePerPerson, scaleToTotal } from './utils/split.js';
 import { escapeHtml, sanitizeUrl } from './utils/sanitize.js';
@@ -11050,13 +11050,20 @@ async function renderSettlement(params) {
               const reverseLine = headlineKind === 'allPaid' && reverseNet > 0
                 ? `<small class="tx-gross-line">${escapeHtml(th(`${to.displayName || 'อีกฝ่าย'} ต้องโอนคืน`, `${to.displayName || 'They'} owe back`))} ${money(reverseNet)}</small>`
                 : '';
+              // A net figure with NO open bills behind it (gross 0) can only come
+              // from recorded payments that exceed the bills — an overpayment /
+              // legacy credit this payer must send back. A bare amount here read
+              // like a normal debt and confused the owner (2 Jan 2027).
+              const creditLine = headlineKind === 'net' && recipient.grossMinor <= 0
+                ? `<small class="tx-credit-line">${icon('info', 'w-3.5 h-3.5')} ${th(`ไม่มีบิลค้างจ่ายรองรับ — เกินจากที่ ${to.displayName || 'อีกฝ่าย'} บันทึกจ่ายมาแล้ว (ต้องส่งคืน)`, `No open bills back this — an excess of what ${to.displayName || 'they'} recorded as paid (to be sent back)`)}</small>`
+                : '';
               return `<div class="tx-row tx-recipient-row" data-tx-recipient="${escapeHtml(recipient.to)}" data-tx-net="${recipient.netMinor}">
                 <div class="tx-recipient-head">
                   <button type="button" class="tx-person-link tx-recipient-person" data-settle-person="${escapeHtml(recipient.to)}" aria-label="${escapeHtml(th(`ดูรายการค่าใช้จ่ายของ ${to.displayName || 'สมาชิก'}`, `View expenses for ${to.displayName || 'member'}`))}">
                     <span class="avatar" style="${avatarStyle(to.color)};width:28px;height:28px;font-size:12px;">${to.photoURL ? `<img decoding="async" src="${escapeHtml(to.photoURL)}" class="w-full h-full rounded-full object-cover" alt="">` : escapeHtml(getInitials(to.displayName || ''))}</span>
                     <span class="min-w-0"><small>${th('โอนให้','Pay to')}</small><b class="block truncate">${escapeHtml(to.displayName || th('สมาชิก','Member'))}</b></span>
                   </button>
-                  <div class="tx-recipient-amount">${headline}${grossLine}${reverseLine}${pendingLine}</div>
+                  <div class="tx-recipient-amount">${headline}${grossLine}${reverseLine}${creditLine}${pendingLine}</div>
                   <div class="tx-row-actions no-export">
                   ${canPay && recipient.netMinor > 0 ? `<button class="btn btn-secondary btn-sm no-export" type="button" data-settle-pay data-settle-from="${escapeHtml(group.from)}" data-settle-to="${escapeHtml(recipient.to)}" data-settle-amount="${recipient.netMinor}">${th('จ่ายแล้ว', 'Mark paid')}</button>` : ''}
                   </div>

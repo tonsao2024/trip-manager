@@ -4,7 +4,7 @@
 import { db, serverTimestamp } from '../firebase.js';
 import { collection, doc, getDocFromServer, getDocsFromServer, runTransaction } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { expensesInThb } from '../utils/currency.js';
-import { planTransfer, transferApprovalOf } from '../utils/settlement.js?v=5';
+import { assertRecordedWithinPairGross, planTransfer, transferApprovalOf } from '../utils/settlement.js?v=6';
 import { transferUnlockId } from '../utils/paidExpenseGuard.js';
 import { resolvePermissions, clearPermissionsCache } from '../utils/permissions.js';
 import { paidLockRef, paidUnlockRef, forgetPaidUnlockCaches } from './paidUnlocks.js';
@@ -205,6 +205,39 @@ export async function reviewTransfer(tripId, transferId, { approved = false, use
   const before = await getDocFromServer(guard);
   const version = before.exists() ? before.data().version : 0;
   if (!Number.isSafeInteger(version) || version < 0) throw new Error('Invalid settlement version');
+  // Approving turns the pending record into real money, so it must pass the
+  // same ceiling as planTransfer: the pair's approved payments may never
+  // exceed its gross bills. Two members can record overlapping pending
+  // payments while neither is approved yet — the duplicate is rejected here,
+  // at the moment it would become real (the admin declines it instead).
+  if (approved) {
+    const pendingSnap = await getDocFromServer(ref);
+    if (pendingSnap.exists() && transferApprovalOf(pendingSnap.data()) === 'pending') {
+      const pending = pendingSnap.data();
+      try {
+        const [tripSnap, expenseSnap, transferSnap] = await Promise.all([
+          getDocFromServer(doc(db, `trips/${tripId}`)),
+          getDocsFromServer(collection(db, `trips/${tripId}/expenses`)),
+          getDocsFromServer(collection(db, `trips/${tripId}/transfers`))
+        ]);
+        if (tripSnap.exists()) {
+          const expenses = expenseSnap.docs.map(d => ({ id: d.id, ...d.data() })).filter(e => e.status !== 'voided');
+          const transfers = transferSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+          assertRecordedWithinPairGross(
+            expensesInThb(expenses, tripSnap.data()),
+            transfers,
+            pending.fromId, pending.toId,
+            Math.round(Number(pending.amountMinor)) || 0
+          );
+        }
+      } catch (err) {
+        if (err?.code === 'unavailable' || /offline|network/i.test(err?.message || '')) {
+          throw new Error('ต้องเชื่อมต่ออินเทอร์เน็ตเพื่ออนุมัติการโอน / Stay online to review a transfer');
+        }
+        throw err;
+      }
+    }
+  }
   try {
     await runTransaction(db, async tx => {
       const [current, transfer] = await Promise.all([tx.get(guard), tx.get(ref)]);

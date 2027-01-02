@@ -3150,6 +3150,43 @@ console.log('\n▶ v18.2 — สรุปการโอน / โหมดกร
   await click('#recalc-settle');
   await waitFor(() => q('.debt-tx-row'), { label: 'paid pagination cleanup recalculated' });
 
+  // v49 (owner 2 Jan 2027, screenshot IMG_0374: “Rossukon ทำไมมียอดต้องจ่าย
+  // นัฐชยา งงมาก”) — a net row with NO open bills behind it (gross 0) is an
+  // overpayment/legacy credit; the row must explain itself instead of reading
+  // like a fresh debt. Produced here the way legacy data does it: a recorded
+  // payment above the bills (u3↔u1 is a clean pair — no other bills between
+  // them at this point in the smoke, so the row shape stays exactly kind=net).
+  fsdb.__seed('trips/t1/expenses/smoke-e-credit', {
+    title: 'บิลสำหรับทดสอบเงินส่งคืน', date: TRIP.startDate, category: 'other', currency: 'THB', baseCurrency: 'THB',
+    subtotalMinor: 15000, discountMinor: 0, serviceMinor: 0, taxMinor: 0, cardFeeMinor: 0, netTotalMinor: 15000,
+    thbRate: 1, thbMinor: 15000, payerId: 'u1', status: 'active', isEstimated: false,
+    actualMinor: 15000, paymentMethod: 'cash',
+    allocations: [{ memberId: 'u1', amountMinor: 7500 }, { memberId: 'u3', amountMinor: 7500 }], createdAt: now
+  });
+  fsdb.__seed('trips/t1/transfers/smoke-tr-credit', {
+    fromId: 'u3', toId: 'u1', amountMinor: 30000, currency: 'THB', date: '2027-01-01',
+    note: 'credit seed', expenseIds: [], expenseItems: [], approvalStatus: 'approved',
+    createdBy: 'u1', createdAt: 1900000100
+  });
+  // The debt-map cleanup above leaves that chip view active; the explanation
+  // line lives in the overview's transfer list, so switch back first.
+  await click('#settle-views [data-view="overview"]');
+  await click('#recalc-settle');
+  await waitFor(() => q('#tx-list [data-tx-payer="u1"] [data-tx-recipient="u3"] .tx-credit-line'),
+    { timeout: 8000, label: 'credit explanation line under the send-back row' });
+  check(!!q('#tx-list [data-tx-payer="u1"] [data-tx-recipient="u3"] .tx-credit-line'),
+    'settlement: a net row with no open bills behind it carries an explanation line');
+  check(/ไม่มีบิลค้างจ่ายรองรับ/.test(q('#tx-list [data-tx-payer="u1"] [data-tx-recipient="u3"] .tx-credit-line')?.textContent || '')
+    && /ต้องส่งคืน/.test(q('#tx-list [data-tx-payer="u1"] [data-tx-recipient="u3"] .tx-credit-line')?.textContent || ''),
+    'settlement: the explanation names the over-recorded money as send-back');
+  for (const path of ['trips/t1/transfers/smoke-tr-credit', 'trips/t1/expenses/smoke-e-credit']) await fsdb.deleteDoc(fsdb.doc(null, path));
+  // Leave the settlement page exactly as the next block expects it: back on
+  // the debt-map chip with the seed removed.
+  await click('#settle-views [data-view="debt-map"]');
+  await click('#recalc-settle');
+  await waitFor(() => q('.debt-tx-row') && !q('#tx-list [data-tx-payer="u1"] [data-tx-recipient="u3"]'),
+    { label: 'credit seed cleanup recalculated' });
+
   const payButton = q('.debt-tx-row [data-settle-pay]');
   check(!!payButton && !!q('.debt-total-explanation'), 'debt map: each row can record payment and explains the transfer total');
   if (payButton) {
