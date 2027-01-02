@@ -3117,6 +3117,39 @@ console.log('\n▶ v18.2 — สรุปการโอน / โหมดกร
     await click('#rd-close');
     await sleep(300);
   }
+  // v48 (owner: “ส่วนของ จ่ายแล้ว อยากให้แสดงรายการทีละ 10 เพราะเมื่อผ่านไปนานเรื่อยๆ
+  // รายการจะเยอะมาก จนเลื่อนยาวไป”) — the paid card paginates: 10 rows, then a
+  // “แสดงเพิ่มอีก” button reveals the next batch in place.
+  const approvedTotal = () => [...fsdb.__store.entries()].filter(([key, value]) =>
+    key.startsWith('trips/t1/transfers/') && value.approvalStatus !== 'pending' && value.approvalStatus !== 'rejected').length;
+  const seededPaid = [];
+  for (let i = 0; i < 12; i++) {
+    const path = `trips/t1/transfers/smoke-paid-${i}`;
+    fsdb.__seed(path, {
+      fromId: 'u2', toId: 'u1', amountMinor: 10000 + i, date: '2027-01-01',
+      note: `bulk ${i}`, approvalStatus: 'approved', createdBy: 'u1',
+      createdAt: 1900000000 + i   // seconds, newest last → pagination shows the newest 10
+    });
+    seededPaid.push(path);
+  }
+  const paidTotal = approvedTotal();
+  check(paidTotal >= 11, `settlement: pagination seed has enough approved transfers (${paidTotal})`);
+  await click('#recalc-settle');
+  await waitFor(() => q('#paid-card [data-paid-more]'), { label: 'paid card paginated (show-more button)' });
+  const paidRowsPage1 = qa('#paid-card .tx-row').length;
+  check(paidRowsPage1 === 10, `settlement: the paid card shows 10 rows at a time (${paidRowsPage1})`);
+  check(/แสดงเพิ่มอีก \d+ รายการ/.test(q('#paid-card [data-paid-more]')?.textContent || ''),
+    'settlement: the show-more button names the next batch size');
+  check(new RegExp(`แสดง 10 จาก ${paidTotal} รายการ`).test(q('#paid-card .paid-more-count')?.textContent || ''),
+    'settlement: the paid card counts visible rows out of the total');
+  await click('#paid-card [data-paid-more]');
+  await waitFor(() => qa('#paid-card .tx-row').length === paidTotal, { label: 'paid card fully expanded' });
+  check(qa('#paid-card .tx-row').length === paidTotal && !q('#paid-card [data-paid-more]'),
+    'settlement: show-more reveals the rest and then removes itself');
+  for (const path of seededPaid) await fsdb.deleteDoc(fsdb.doc(null, path));
+  await click('#recalc-settle');
+  await waitFor(() => q('.debt-tx-row'), { label: 'paid pagination cleanup recalculated' });
+
   const payButton = q('.debt-tx-row [data-settle-pay]');
   check(!!payButton && !!q('.debt-total-explanation'), 'debt map: each row can record payment and explains the transfer total');
   if (payButton) {
@@ -3168,6 +3201,7 @@ console.log('\n▶ v18.2 — สรุปการโอน / โหมดกร
       }
     }
   }
+
   const debtRows = qa('#settlement-content .debt-tx-row [data-settle-person]');
   check(debtRows.length >= 2, `debt map: payer and recipient names are tappable (${debtRows.length} targets)`);
 
